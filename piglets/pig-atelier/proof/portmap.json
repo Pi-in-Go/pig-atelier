@@ -1,0 +1,833 @@
+{
+  "schemaVersion": 1,
+  "agent": "pig-atelier",
+  "inventoryFile": "inventory.json",
+  "gapBaselineFile": "gap-baseline.txt",
+  "entries": [
+    {
+      "id": "module:activity",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/run_activity.go",
+          "symbol": "NewRunActivityTracker"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestRunActivityTrackerTimingAndTools"
+        }
+      ],
+      "proofCases": [
+        "e2e/atelier-headless-turn-and-tool"
+      ]
+    },
+    {
+      "id": "module:bounded-file",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/config.go",
+          "symbol": "readJSONMap"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestConfigPersistenceAndUserOnlyIsolation"
+        }
+      ],
+      "proofCases": [
+        "dropin/atelier-config-readonly-dropin"
+      ]
+    },
+    {
+      "id": "module:completion-notifier",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/completion_notifier.go",
+          "symbol": "NewCompletionNotifier"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestCompletionNotifierDeduplicatesAndRespectsPlatform"
+        }
+      ]
+    },
+    {
+      "id": "module:config",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/config.go",
+          "symbol": "LoadConfigFromPaths"
+        },
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/config.go",
+          "symbol": "SaveConfig"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestDefaultConfigMatchesUpstream6ebcd02"
+        },
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestConfigPersistenceAndUserOnlyIsolation"
+        }
+      ],
+      "proofCases": [
+        "dropin/atelier-config-readonly-dropin"
+      ]
+    },
+    {
+      "id": "module:display-path",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/run_activity.go",
+          "symbol": "shortenDisplayPath"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestRunActivityTrackerTimingAndTools"
+        }
+      ]
+    },
+    {
+      "id": "module:display",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/config.go",
+          "symbol": "SegmentLayoutForPreset"
+        },
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/config.go",
+          "symbol": "ApplyPreset"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestDefaultConfigMatchesUpstream6ebcd02"
+        }
+      ]
+    },
+    {
+      "id": "module:editor",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "piglets/pig-atelier/frontend/render.go",
+          "symbol": "renderEditorWithCursor"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "piglets/pig-atelier/frontend/frontend_test.go",
+          "symbol": "TestTranscriptScrollingJumpIndicatorAndCtrlE"
+        }
+      ],
+      "proofCases": [
+        "pty/atelier-d91-fullheight-sidebar-resize-f6"
+      ]
+    },
+    {
+      "id": "module:footer",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "piglets/pig-atelier/frontend/layout.go",
+          "symbol": "renderStatusRail"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "piglets/pig-atelier/frontend/frontend_test.go",
+          "symbol": "TestRenderStatusRailAndSidebarPanels"
+        }
+      ],
+      "proofCases": [
+        "pty/atelier-d91-fullheight-sidebar-resize-f6"
+      ]
+    },
+    {
+      "id": "module:image-compositor",
+      "status": "DESIGNED_OUT",
+      "why": "PiG D91 terminal frontend uses pure Unicode/truecolor ANSI cells with zero image-protocol pixel compositing."
+    },
+    {
+      "id": "module:menu",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension.go",
+          "symbol": "openControlCenter"
+        },
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/workspace.go",
+          "symbol": "NewSettingsWorkspaceOverlay"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestSettingsWorkspaceOverlayNavigationToggleAndPersistence"
+        }
+      ],
+      "proofCases": [
+        "pty/atelier-d91-fullheight-sidebar-resize-f6"
+      ]
+    },
+    {
+      "id": "module:metrics",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "piglets/pig-atelier/frontend/layout.go",
+          "symbol": "fmtTokens"
+        },
+        {
+          "file": "piglets/pig-atelier/frontend/layout.go",
+          "symbol": "fmtTTFT"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "piglets/pig-atelier/frontend/frontend_test.go",
+          "symbol": "TestRenderStatusRailAndSidebarPanels"
+        }
+      ]
+    },
+    {
+      "id": "module:overlay-lifecycle",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension.go",
+          "symbol": "openSettingsMenu"
+        },
+        {
+          "file": "piglets/pig-atelier/frontend/frontend.go",
+          "symbol": "compositeOverlayLocked"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestSettingsWorkspaceOverlayNavigationToggleAndPersistence"
+        }
+      ],
+      "proofCases": [
+        "pty/atelier-d91-fullheight-sidebar-resize-f6"
+      ]
+    },
+    {
+      "id": "module:palette",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "piglets/pig-atelier/frontend/sanitize_palette.go",
+          "symbol": "paint"
+        },
+        {
+          "file": "piglets/pig-atelier/frontend/sanitize_palette.go",
+          "symbol": "paintTint"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "piglets/pig-atelier/frontend/frontend_test.go",
+          "symbol": "TestRenderStatusRailAndSidebarPanels"
+        }
+      ],
+      "proofCases": [
+        "pty/atelier-d91-fullheight-sidebar-resize-f6"
+      ]
+    },
+    {
+      "id": "module:prefill",
+      "status": "GAP",
+      "why": "Queued-prompt prefill bar is not yet ported into the D91 sidebar."
+    },
+    {
+      "id": "module:run-activity",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/run_activity.go",
+          "symbol": "StartTool"
+        },
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/run_activity.go",
+          "symbol": "FinishTool"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestRunActivityTrackerTimingAndTools"
+        }
+      ],
+      "proofCases": [
+        "e2e/atelier-headless-turn-and-tool"
+      ]
+    },
+    {
+      "id": "module:session-recap-runner",
+      "status": "GAP",
+      "why": "Background LLM session-recap summarizer runner is not yet wired."
+    },
+    {
+      "id": "module:session-recap",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/session_recap.go",
+          "symbol": "NormalizeGoal"
+        },
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/session_recap.go",
+          "symbol": "ExtractReplyStatus"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestPublishedStateJSONRoundTrip"
+        }
+      ]
+    },
+    {
+      "id": "module:session-summarizer",
+      "status": "GAP",
+      "why": "Automatic LLM turn summarizer for session recap is not yet ported."
+    },
+    {
+      "id": "module:settings-workspace",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/workspace.go",
+          "symbol": "NewSettingsWorkspaceOverlay"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestSettingsWorkspaceOverlayNavigationToggleAndPersistence"
+        }
+      ],
+      "proofCases": [
+        "pty/atelier-d91-fullheight-sidebar-resize-f6"
+      ]
+    },
+    {
+      "id": "module:shortcuts",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "piglets/pig-atelier/frontend/frontend.go",
+          "symbol": "HandleInput"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "piglets/pig-atelier/frontend/frontend_test.go",
+          "symbol": "TestF6ShortcutSendsAtelierCommand"
+        }
+      ],
+      "proofCases": [
+        "pty/atelier-d91-fullheight-sidebar-resize-f6"
+      ]
+    },
+    {
+      "id": "module:sidebar-panels",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/config.go",
+          "symbol": "DefaultSidebarPanelLayout"
+        },
+        {
+          "file": "piglets/pig-atelier/frontend/layout.go",
+          "symbol": "renderSidebar"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "piglets/pig-atelier/frontend/frontend_test.go",
+          "symbol": "TestRenderStatusRailAndSidebarPanels"
+        }
+      ],
+      "proofCases": [
+        "pty/atelier-d91-fullheight-sidebar-resize-f6"
+      ]
+    },
+    {
+      "id": "module:sidebar",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "piglets/pig-atelier/frontend/layout.go",
+          "symbol": "renderSidebar"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "piglets/pig-atelier/frontend/frontend_test.go",
+          "symbol": "TestRenderStatusRailAndSidebarPanels"
+        }
+      ],
+      "proofCases": [
+        "pty/atelier-d91-fullheight-sidebar-resize-f6"
+      ]
+    },
+    {
+      "id": "module:split-pane",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "piglets/pig-atelier/frontend/layout.go",
+          "symbol": "effectiveSidebarWidth"
+        },
+        {
+          "file": "piglets/pig-atelier/frontend/frontend.go",
+          "symbol": "renderScreenLocked"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "piglets/pig-atelier/frontend/frontend_test.go",
+          "symbol": "TestResponsiveSidebarWidthAndAutoHysteresis"
+        }
+      ],
+      "proofCases": [
+        "pty/atelier-d91-fullheight-sidebar-resize-f6"
+      ]
+    },
+    {
+      "id": "module:state",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension.go",
+          "symbol": "NewRuntime"
+        },
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension.go",
+          "symbol": "Snapshot"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestPublishedStateJSONRoundTrip"
+        }
+      ]
+    },
+    {
+      "id": "module:subagent-cost-chart",
+      "status": "DESIGNED_OUT",
+      "why": "Kitty/Sixel PNG cost chart rendering is out of scope for pure-ANSI D91 terminal rendering."
+    },
+    {
+      "id": "module:subagent-cost-history",
+      "status": "GAP",
+      "why": "Subagent cost history ledger is not yet ported."
+    },
+    {
+      "id": "module:subagent-cost-image",
+      "status": "DESIGNED_OUT",
+      "why": "PNG image rendering for subagent cost history is out of scope for pure-ANSI D91 rendering."
+    },
+    {
+      "id": "module:subagent-usage-view",
+      "status": "GAP",
+      "why": "Interactive subagent usage breakdown view is not yet ported."
+    },
+    {
+      "id": "module:subagent-usage",
+      "status": "GAP",
+      "why": "Subagent usage aggregation across child sessions is not yet ported."
+    },
+    {
+      "id": "module:text",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/text.go",
+          "symbol": "SanitizeInline"
+        },
+        {
+          "file": "piglets/pig-atelier/frontend/sanitize_palette.go",
+          "symbol": "SanitizeTerminalText"
+        },
+        {
+          "file": "piglets/pig-atelier/frontend/sanitize_palette.go",
+          "symbol": "SanitizeHostSGR"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestSanitizeInlineStripsControlAndANSI"
+        },
+        {
+          "file": "piglets/pig-atelier/frontend/frontend_test.go",
+          "symbol": "TestSanitizeTerminalTextStripsEscapesAndControls"
+        },
+        {
+          "file": "piglets/pig-atelier/frontend/frontend_test.go",
+          "symbol": "TestHostLinesPreserveSGRAndBrackets"
+        }
+      ]
+    },
+    {
+      "id": "module:todos",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/todos.go",
+          "symbol": "TodosFromDetails"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestTodosFromDetails"
+        }
+      ]
+    },
+    {
+      "id": "module:types",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/config.go",
+          "symbol": "DefaultConfig"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestDefaultConfigMatchesUpstream6ebcd02"
+        }
+      ]
+    },
+    {
+      "id": "module:workspace-pulse",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/workspace_pulse.go",
+          "symbol": "InspectWorkspacePulse"
+        },
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/workspace_pulse.go",
+          "symbol": "ParseWorkspacePulse"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestParseWorkspacePulse"
+        },
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestInspectWorkspacePulseNotRepo"
+        }
+      ],
+      "proofCases": [
+        "pty/atelier-d91-fullheight-sidebar-resize-f6"
+      ]
+    },
+    {
+      "id": "settings-page:general",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/workspace.go",
+          "symbol": "NewSettingsWorkspaceOverlay"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestSettingsWorkspaceOverlayNavigationToggleAndPersistence"
+        }
+      ],
+      "proofCases": [
+        "pty/atelier-d91-fullheight-sidebar-resize-f6"
+      ]
+    },
+    {
+      "id": "settings-page:rail",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/workspace.go",
+          "symbol": "NewSettingsWorkspaceOverlay"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestSettingsWorkspaceOverlayNavigationToggleAndPersistence"
+        }
+      ]
+    },
+    {
+      "id": "settings-page:sidebar",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/workspace.go",
+          "symbol": "NewSettingsWorkspaceOverlay"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestSettingsWorkspaceOverlayNavigationToggleAndPersistence"
+        }
+      ],
+      "proofCases": [
+        "pty/atelier-d91-fullheight-sidebar-resize-f6"
+      ]
+    },
+    {
+      "id": "settings-page:recap",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/workspace.go",
+          "symbol": "NewSettingsWorkspaceOverlay"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestSettingsWorkspaceOverlayNavigationToggleAndPersistence"
+        }
+      ]
+    },
+    {
+      "id": "sidebar-panel:session",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "piglets/pig-atelier/frontend/layout.go",
+          "symbol": "renderSidebar"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "piglets/pig-atelier/frontend/frontend_test.go",
+          "symbol": "TestRenderStatusRailAndSidebarPanels"
+        }
+      ]
+    },
+    {
+      "id": "sidebar-panel:agent",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "piglets/pig-atelier/frontend/layout.go",
+          "symbol": "renderSidebar"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "piglets/pig-atelier/frontend/frontend_test.go",
+          "symbol": "TestRenderStatusRailAndSidebarPanels"
+        }
+      ],
+      "proofCases": [
+        "pty/atelier-d91-fullheight-sidebar-resize-f6"
+      ]
+    },
+    {
+      "id": "sidebar-panel:activity",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "piglets/pig-atelier/frontend/layout.go",
+          "symbol": "renderSidebar"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "piglets/pig-atelier/frontend/frontend_test.go",
+          "symbol": "TestRenderStatusRailAndSidebarPanels"
+        }
+      ],
+      "proofCases": [
+        "pty/atelier-d91-fullheight-sidebar-resize-f6"
+      ]
+    },
+    {
+      "id": "sidebar-panel:alerts",
+      "status": "GAP",
+      "why": "Dedicated Alerts sidebar panel is not yet rendered separately from Activity/Context warnings."
+    },
+    {
+      "id": "sidebar-panel:todos",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "piglets/pig-atelier/frontend/layout.go",
+          "symbol": "renderSidebar"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "piglets/pig-atelier/frontend/frontend_test.go",
+          "symbol": "TestRenderStatusRailAndSidebarPanels"
+        }
+      ]
+    },
+    {
+      "id": "sidebar-panel:context",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "piglets/pig-atelier/frontend/layout.go",
+          "symbol": "renderSidebar"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "piglets/pig-atelier/frontend/frontend_test.go",
+          "symbol": "TestRenderStatusRailAndSidebarPanels"
+        }
+      ],
+      "proofCases": [
+        "pty/atelier-d91-fullheight-sidebar-resize-f6"
+      ]
+    },
+    {
+      "id": "sidebar-panel:prefill",
+      "status": "GAP",
+      "why": "Prefill sidebar panel is not yet ported."
+    },
+    {
+      "id": "sidebar-panel:workspace",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "piglets/pig-atelier/frontend/layout.go",
+          "symbol": "renderSidebar"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "piglets/pig-atelier/frontend/frontend_test.go",
+          "symbol": "TestRenderStatusRailAndSidebarPanels"
+        }
+      ],
+      "proofCases": [
+        "pty/atelier-d91-fullheight-sidebar-resize-f6"
+      ]
+    },
+    {
+      "id": "sidebar-panel:usage",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "piglets/pig-atelier/frontend/layout.go",
+          "symbol": "renderSidebar"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "piglets/pig-atelier/frontend/frontend_test.go",
+          "symbol": "TestRenderStatusRailAndSidebarPanels"
+        }
+      ],
+      "proofCases": [
+        "pty/atelier-d91-fullheight-sidebar-resize-f6"
+      ]
+    },
+    {
+      "id": "sidebar-panel:subagents",
+      "status": "GAP",
+      "why": "Subagents sidebar panel is not yet ported."
+    },
+    {
+      "id": "sidebar-panel:tools",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "piglets/pig-atelier/frontend/layout.go",
+          "symbol": "renderSidebar"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "piglets/pig-atelier/frontend/frontend_test.go",
+          "symbol": "TestRenderStatusRailAndSidebarPanels"
+        }
+      ]
+    },
+    {
+      "id": "preset:editorial",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/config.go",
+          "symbol": "SegmentLayoutForPreset"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestDefaultConfigMatchesUpstream6ebcd02"
+        }
+      ]
+    },
+    {
+      "id": "preset:minimal",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/config.go",
+          "symbol": "SegmentLayoutForPreset"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestDefaultConfigMatchesUpstream6ebcd02"
+        }
+      ],
+      "proofCases": [
+        "dropin/atelier-config-readonly-dropin"
+      ]
+    },
+    {
+      "id": "preset:classic",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/config.go",
+          "symbol": "SegmentLayoutForPreset"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension_test.go",
+          "symbol": "TestDefaultConfigMatchesUpstream6ebcd02"
+        }
+      ]
+    }
+  ]
+}

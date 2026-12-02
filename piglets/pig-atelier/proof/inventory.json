@@ -1,0 +1,370 @@
+{
+  "schemaVersion": 1,
+  "upstream": {
+    "name": "pi-atelier",
+    "version": "0.22.0",
+    "repoUrl": "https://github.com/michaelmjhhhh/pi-atelier",
+    "commit": "6ebcd0279c0344dbdd02046f486eec6b55c388d9",
+    "extractedAt": "2026-12-02",
+    "extractor": "pi-atelier-source-ast"
+  },
+  "items": [
+    {
+      "id": "module:activity",
+      "category": "module",
+      "name": "activity",
+      "description": "Upstream module src/activity.ts",
+      "upstreamRef": "src/activity.ts:1"
+    },
+    {
+      "id": "module:bounded-file",
+      "category": "module",
+      "name": "bounded-file",
+      "description": "Read at most the bytes a regular file had when opened. Non-blocking open keeps",
+      "upstreamRef": "src/bounded-file.ts:1"
+    },
+    {
+      "id": "module:completion-notifier",
+      "category": "module",
+      "name": "completion-notifier",
+      "description": "Upstream module src/completion-notifier.ts",
+      "upstreamRef": "src/completion-notifier.ts:1"
+    },
+    {
+      "id": "module:config",
+      "category": "module",
+      "name": "config",
+      "description": "Upstream module src/config.ts",
+      "upstreamRef": "src/config.ts:1"
+    },
+    {
+      "id": "module:display-path",
+      "category": "module",
+      "name": "display-path",
+      "description": "Upstream module src/display-path.ts",
+      "upstreamRef": "src/display-path.ts:1"
+    },
+    {
+      "id": "module:display",
+      "category": "module",
+      "name": "display",
+      "description": "Upstream module src/display.ts",
+      "upstreamRef": "src/display.ts:1"
+    },
+    {
+      "id": "module:editor",
+      "category": "module",
+      "name": "editor",
+      "description": "Upstream module src/editor.ts",
+      "upstreamRef": "src/editor.ts:1"
+    },
+    {
+      "id": "module:footer",
+      "category": "module",
+      "name": "footer",
+      "description": "Upstream module src/footer.ts",
+      "upstreamRef": "src/footer.ts:1"
+    },
+    {
+      "id": "module:image-compositor",
+      "category": "module",
+      "name": "image-compositor",
+      "description": "Upstream module src/image-compositor.ts",
+      "upstreamRef": "src/image-compositor.ts:1"
+    },
+    {
+      "id": "module:menu",
+      "category": "module",
+      "name": "menu",
+      "description": "Upstream module src/menu.ts",
+      "upstreamRef": "src/menu.ts:1"
+    },
+    {
+      "id": "module:metrics",
+      "category": "module",
+      "name": "metrics",
+      "description": "Upstream module src/metrics.ts",
+      "upstreamRef": "src/metrics.ts:1"
+    },
+    {
+      "id": "module:overlay-lifecycle",
+      "category": "module",
+      "name": "overlay-lifecycle",
+      "description": "Upstream module src/overlay-lifecycle.ts",
+      "upstreamRef": "src/overlay-lifecycle.ts:1"
+    },
+    {
+      "id": "module:palette",
+      "category": "module",
+      "name": "palette",
+      "description": "Upstream module src/palette.ts",
+      "upstreamRef": "src/palette.ts:1"
+    },
+    {
+      "id": "module:prefill",
+      "category": "module",
+      "name": "prefill",
+      "description": "Upstream module src/prefill.ts",
+      "upstreamRef": "src/prefill.ts:1"
+    },
+    {
+      "id": "module:run-activity",
+      "category": "module",
+      "name": "run-activity",
+      "description": "Upstream module src/run-activity.ts",
+      "upstreamRef": "src/run-activity.ts:1"
+    },
+    {
+      "id": "module:session-recap-runner",
+      "category": "module",
+      "name": "session-recap-runner",
+      "description": "Upstream module src/session-recap-runner.ts",
+      "upstreamRef": "src/session-recap-runner.ts:1"
+    },
+    {
+      "id": "module:session-recap",
+      "category": "module",
+      "name": "session-recap",
+      "description": "Custom session entry holding the goal set with `/atelier goal`; `text: null` clears it, and",
+      "upstreamRef": "src/session-recap.ts:1"
+    },
+    {
+      "id": "module:session-summarizer",
+      "category": "module",
+      "name": "session-summarizer",
+      "description": "Rules for the one-time goal, adapted from T3 Code's thread title prompt",
+      "upstreamRef": "src/session-summarizer.ts:1"
+    },
+    {
+      "id": "module:settings-workspace",
+      "category": "module",
+      "name": "settings-workspace",
+      "description": "Upstream module src/settings-workspace.ts",
+      "upstreamRef": "src/settings-workspace.ts:1"
+    },
+    {
+      "id": "module:shortcuts",
+      "category": "module",
+      "name": "shortcuts",
+      "description": "Upstream module src/shortcuts.ts",
+      "upstreamRef": "src/shortcuts.ts:1"
+    },
+    {
+      "id": "module:sidebar-panels",
+      "category": "module",
+      "name": "sidebar-panels",
+      "description": "Upstream module src/sidebar-panels.ts",
+      "upstreamRef": "src/sidebar-panels.ts:1"
+    },
+    {
+      "id": "module:sidebar",
+      "category": "module",
+      "name": "sidebar",
+      "description": "Upstream module src/sidebar.ts",
+      "upstreamRef": "src/sidebar.ts:1"
+    },
+    {
+      "id": "module:split-pane",
+      "category": "module",
+      "name": "split-pane",
+      "description": "Upstream module src/split-pane.ts",
+      "upstreamRef": "src/split-pane.ts:1"
+    },
+    {
+      "id": "module:state",
+      "category": "module",
+      "name": "state",
+      "description": "Upstream module src/state.ts",
+      "upstreamRef": "src/state.ts:1"
+    },
+    {
+      "id": "module:subagent-cost-chart",
+      "category": "module",
+      "name": "subagent-cost-chart",
+      "description": "Upstream module src/subagent-cost-chart.ts",
+      "upstreamRef": "src/subagent-cost-chart.ts:1"
+    },
+    {
+      "id": "module:subagent-cost-history",
+      "category": "module",
+      "name": "subagent-cost-history",
+      "description": "Upstream module src/subagent-cost-history.ts",
+      "upstreamRef": "src/subagent-cost-history.ts:1"
+    },
+    {
+      "id": "module:subagent-cost-image",
+      "category": "module",
+      "name": "subagent-cost-image",
+      "description": "Upstream module src/subagent-cost-image.ts",
+      "upstreamRef": "src/subagent-cost-image.ts:1"
+    },
+    {
+      "id": "module:subagent-usage-view",
+      "category": "module",
+      "name": "subagent-usage-view",
+      "description": "Upstream module src/subagent-usage-view.ts",
+      "upstreamRef": "src/subagent-usage-view.ts:1"
+    },
+    {
+      "id": "module:subagent-usage",
+      "category": "module",
+      "name": "subagent-usage",
+      "description": "Upstream module src/subagent-usage.ts",
+      "upstreamRef": "src/subagent-usage.ts:1"
+    },
+    {
+      "id": "module:text",
+      "category": "module",
+      "name": "text",
+      "description": "Upstream module src/text.ts",
+      "upstreamRef": "src/text.ts:1"
+    },
+    {
+      "id": "module:todos",
+      "category": "module",
+      "name": "todos",
+      "description": "Upstream module src/todos.ts",
+      "upstreamRef": "src/todos.ts:1"
+    },
+    {
+      "id": "module:types",
+      "category": "module",
+      "name": "types",
+      "description": "Upstream module src/types.ts",
+      "upstreamRef": "src/types.ts:1"
+    },
+    {
+      "id": "module:workspace-pulse",
+      "category": "module",
+      "name": "workspace-pulse",
+      "description": "Upstream module src/workspace-pulse.ts",
+      "upstreamRef": "src/workspace-pulse.ts:1"
+    },
+    {
+      "id": "settings-page:general",
+      "category": "ui",
+      "name": "settings:general",
+      "description": "Settings Workspace page 'general'",
+      "upstreamRef": "src/settings-workspace.ts:41"
+    },
+    {
+      "id": "settings-page:rail",
+      "category": "ui",
+      "name": "settings:rail",
+      "description": "Settings Workspace page 'rail'",
+      "upstreamRef": "src/settings-workspace.ts:41"
+    },
+    {
+      "id": "settings-page:sidebar",
+      "category": "ui",
+      "name": "settings:sidebar",
+      "description": "Settings Workspace page 'sidebar'",
+      "upstreamRef": "src/settings-workspace.ts:41"
+    },
+    {
+      "id": "settings-page:recap",
+      "category": "ui",
+      "name": "settings:recap",
+      "description": "Settings Workspace page 'recap'",
+      "upstreamRef": "src/settings-workspace.ts:41"
+    },
+    {
+      "id": "sidebar-panel:session",
+      "category": "ui",
+      "name": "panel:session",
+      "description": "Sidebar panel 'session'",
+      "upstreamRef": "src/sidebar-panels.ts:42"
+    },
+    {
+      "id": "sidebar-panel:agent",
+      "category": "ui",
+      "name": "panel:agent",
+      "description": "Sidebar panel 'agent'",
+      "upstreamRef": "src/sidebar-panels.ts:42"
+    },
+    {
+      "id": "sidebar-panel:activity",
+      "category": "ui",
+      "name": "panel:activity",
+      "description": "Sidebar panel 'activity'",
+      "upstreamRef": "src/sidebar-panels.ts:42"
+    },
+    {
+      "id": "sidebar-panel:alerts",
+      "category": "ui",
+      "name": "panel:alerts",
+      "description": "Sidebar panel 'alerts'",
+      "upstreamRef": "src/sidebar-panels.ts:42"
+    },
+    {
+      "id": "sidebar-panel:todos",
+      "category": "ui",
+      "name": "panel:todos",
+      "description": "Sidebar panel 'todos'",
+      "upstreamRef": "src/sidebar-panels.ts:42"
+    },
+    {
+      "id": "sidebar-panel:context",
+      "category": "ui",
+      "name": "panel:context",
+      "description": "Sidebar panel 'context'",
+      "upstreamRef": "src/sidebar-panels.ts:42"
+    },
+    {
+      "id": "sidebar-panel:prefill",
+      "category": "ui",
+      "name": "panel:prefill",
+      "description": "Sidebar panel 'prefill'",
+      "upstreamRef": "src/sidebar-panels.ts:42"
+    },
+    {
+      "id": "sidebar-panel:workspace",
+      "category": "ui",
+      "name": "panel:workspace",
+      "description": "Sidebar panel 'workspace'",
+      "upstreamRef": "src/sidebar-panels.ts:42"
+    },
+    {
+      "id": "sidebar-panel:usage",
+      "category": "ui",
+      "name": "panel:usage",
+      "description": "Sidebar panel 'usage'",
+      "upstreamRef": "src/sidebar-panels.ts:42"
+    },
+    {
+      "id": "sidebar-panel:subagents",
+      "category": "ui",
+      "name": "panel:subagents",
+      "description": "Sidebar panel 'subagents'",
+      "upstreamRef": "src/sidebar-panels.ts:42"
+    },
+    {
+      "id": "sidebar-panel:tools",
+      "category": "ui",
+      "name": "panel:tools",
+      "description": "Sidebar panel 'tools'",
+      "upstreamRef": "src/sidebar-panels.ts:42"
+    },
+    {
+      "id": "preset:editorial",
+      "category": "config",
+      "name": "preset:editorial",
+      "description": "Status rail preset 'editorial'",
+      "upstreamRef": "src/display.ts:24"
+    },
+    {
+      "id": "preset:minimal",
+      "category": "config",
+      "name": "preset:minimal",
+      "description": "Status rail preset 'minimal'",
+      "upstreamRef": "src/display.ts:24"
+    },
+    {
+      "id": "preset:classic",
+      "category": "config",
+      "name": "preset:classic",
+      "description": "Status rail preset 'classic'",
+      "upstreamRef": "src/display.ts:24"
+    }
+  ]
+}

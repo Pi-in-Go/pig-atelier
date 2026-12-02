@@ -1,0 +1,136 @@
+{
+  "version": 1,
+  "name": "pig-atelier-parity",
+  "agent": "pig-atelier",
+  "binary": "pig-atelier",
+  "protocol": "openai",
+  "portMapFile": "portmap.json",
+  "model": {
+    "provider": "porter",
+    "id": "porter-1",
+    "name": "Porter 1",
+    "apiKey": "porter-test-key",
+    "reasoning": false,
+    "contextWindow": 128000,
+    "maxTokens": 4096
+  },
+  "dropIn": [
+    {
+      "id": "atelier-config-readonly-dropin",
+      "description": "Reads user pi-atelier.json cleanly without mutating seeded upstream config files and makes 0 external network requests.",
+      "upstreamFiles": {
+        ".pig/agent/pi-atelier.json": "{\"preset\":\"minimal\",\"sidebarStyle\":\"framed\",\"sidebarAnchor\":\"bottom\",\"reserveSidebarToolRows\":true}\n"
+      },
+      "prompt": "Confirm you are ready in one word.",
+      "turns": [
+        {
+          "text": "Ready."
+        }
+      ],
+      "timeoutSec": 45,
+      "expect": {
+        "exitCode": 0,
+        "stdoutContains": ["Ready."],
+        "zeroNet": true,
+        "upstreamUnchanged": true
+      }
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "atelier-headless-turn-and-tool",
+      "description": "Executes a real tool turn (read) inside the fused pig-atelier binary with 0 external network attempts and 0 leaked PIDs.",
+      "workspaceFiles": {
+        "hello.txt": "atelier-proof-ok\n"
+      },
+      "prompt": "Read hello.txt and reply with its content.",
+      "turns": [
+        {
+          "toolCalls": [
+            {
+              "id": "call_read_1",
+              "name": "read",
+              "arguments": {
+                "path": "hello.txt"
+              }
+            }
+          ]
+        },
+        {
+          "text": "File says: atelier-proof-ok"
+        }
+      ],
+      "timeoutSec": 45,
+      "expect": {
+        "exitCode": 0,
+        "stdoutContains": ["atelier-proof-ok"],
+        "zeroNet": true
+      }
+    }
+  ],
+  "ptySuites": [
+    {
+      "id": "atelier-d91-fullheight-sidebar-resize-f6",
+      "description": "Live 160x45 PTY proof of full-height alt-screen, right-hand Atelier sidebar, bottom status rail, SIGWINCH resize to 120x32, and interactive F6 Settings Workspace.",
+      "cols": 160,
+      "rows": 45,
+      "timeoutSec": 45,
+      "steps": [
+        {
+          "name": "startup-160x45-full-height-and-sidebar",
+          "action": "wait_settle",
+          "ms": 6000,
+          "waitFor": ["READY", "Project", "Usage"],
+          "contains": ["READY", "\\A", "Project", "Activity", "Context", "Usage"],
+          "requireTrueColor": true,
+          "requireAlive": true
+        },
+        {
+          "name": "resize-120x32-sigwinch",
+          "action": "resize",
+          "cols": 120,
+          "rows": 32
+        },
+        {
+          "name": "assert-resized-grid",
+          "action": "wait_settle",
+          "ms": 3000,
+          "minWaitMs": 300,
+          "contains": ["READY", "\\A"],
+          "requireAlive": true
+        },
+        {
+          "name": "open-f6-settings-workspace",
+          "action": "type",
+          "text": "\u001b[17~"
+        },
+        {
+          "name": "assert-workspace-open",
+          "action": "wait_settle",
+          "ms": 4000,
+          "waitFor": ["Pi Atelier", "1:General", "3:Sidebar"],
+          "contains": ["Pi Atelier", "1:General", "3:Sidebar"],
+          "requireAlive": true
+        },
+        {
+          "name": "switch-sidebar-tab",
+          "action": "type",
+          "text": "3"
+        },
+        {
+          "name": "assert-sidebar-tab",
+          "action": "wait_settle",
+          "ms": 3000,
+          "waitFor": ["Style", "Anchor", "Width"],
+          "contains": ["Style", "Anchor", "Width"],
+          "requireAlive": true
+        },
+        {
+          "name": "close-workspace",
+          "action": "key",
+          "text": "Esc"
+        }
+      ]
+    }
+  ]
+}
