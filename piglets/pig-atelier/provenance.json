@@ -1,0 +1,18 @@
+{
+  "origin": "ported",
+  "authors": ["Michael Kinsy"],
+  "license": "MIT",
+  "licenseFile": "LICENSE",
+  "upstreams": [
+    {
+      "name": "pi-atelier",
+      "authors": ["Michael"],
+      "url": "https://github.com/michaelmjhhhh/pi-atelier",
+      "revision": "6ebcd0279c0344dbdd02046f486eec6b55c388d9",
+      "path": "frontend",
+      "license": "MIT",
+      "licenseFile": "licenses/pi-atelier-LICENSE",
+      "attributionFile": "CREDITS.md"
+    }
+  ]
+}

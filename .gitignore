@@ -1,0 +1,6 @@
+.pig-src/
+.pig-bin/
+dist/
+*.test
+*.out
+.DS_Store

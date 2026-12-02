@@ -1,0 +1,39 @@
+{
+  "name": "@pi-in-go/pi-atelier",
+  "version": "0.1.0",
+  "description": "Go port of pi-atelier (v0.22.0+) for PiG v0.9.0: responsive status rail, live activity sidebar state, workspace pulse, todos, session goal/recap, completion notifier, and /atelier controls",
+  "keywords": [
+    "pig-package",
+    "pi-atelier",
+    "extension",
+    "status-rail",
+    "sidebar"
+  ],
+  "license": "MIT",
+  "author": "Michael Kinsy",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Pi-in-Go/pig-atelier.git",
+    "directory": "components/pi-atelier"
+  },
+  "homepage": "https://github.com/Pi-in-Go/pig-atelier/tree/main/components/pi-atelier#readme",
+  "bugs": {
+    "url": "https://github.com/Pi-in-Go/pig-atelier/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "extensions",
+    "licenses",
+    "port",
+    "LICENSE",
+    "CREDITS.md",
+    "provenance.json"
+  ],
+  "pi": {
+    "extensions": [
+      "extensions/pi-atelier"
+    ]
+  }
+}

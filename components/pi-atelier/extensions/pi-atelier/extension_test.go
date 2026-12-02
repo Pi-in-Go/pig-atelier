@@ -1,0 +1,238 @@
+package piatelier
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestDefaultConfigMatchesUpstream6ebcd02(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Preset != PresetEditorial {
+		t.Fatalf("expected editorial preset, got %q", cfg.Preset)
+	}
+	if !cfg.SegmentVisible(SegmentPerformance) {
+		t.Fatal("expected performance segment (TTFT/TPS) enabled by default per commit 6ebcd0279c")
+	}
+	if cfg.SidebarWidth != DefaultSidebarWidth {
+		t.Fatalf("expected sidebarWidth=%d, got %d", DefaultSidebarWidth, cfg.SidebarWidth)
+	}
+	if cfg.SidebarStyle != SidebarStyleFramed || cfg.SidebarAnchor != SidebarAnchorTop {
+		t.Fatalf("unexpected sidebar defaults: style=%q anchor=%q", cfg.SidebarStyle, cfg.SidebarAnchor)
+	}
+	if cfg.PanelVisible("session") {
+		t.Fatal("expected session panel hidden by default")
+	}
+	if !cfg.PanelVisible("activity") || !cfg.PanelVisible("todos") || !cfg.PanelVisible("context") || !cfg.PanelVisible("workspace") {
+		t.Fatal("expected activity, todos, context, workspace panels visible by default")
+	}
+}
+
+func TestConfigPersistenceAndUserOnlyIsolation(t *testing.T) {
+	dir := t.TempDir()
+	userPath := filepath.Join(dir, "user", ConfigFileName)
+	projectPath := filepath.Join(dir, "proj", ".pi", ConfigFileName)
+
+	cfg := DefaultConfig()
+	cfg.SidebarWidth = 52
+	cfg.SidebarAnchor = SidebarAnchorBottom
+	cfg.SidebarStyle = SidebarStyleMinimal
+	cfg.ReserveSidebarToolRows = true
+	cfg.NerdFont = true
+	cfg.HiddenFooterFields = []FooterFieldID{FieldCost}
+
+	if err := SaveConfig(userPath, cfg); err != nil {
+		t.Fatalf("SaveConfig failed: %v", err)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(projectPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	projectJSON := `{
+		"preset": "minimal",
+		"sidebarWidth": 30,
+		"sidebarAnchor": "top",
+		"nerdFont": false,
+		"showFooter": false,
+		"contextWarning": 65
+	}`
+	if err := os.WriteFile(projectPath, []byte(projectJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, warnings := LoadConfigFromPaths(userPath, projectPath, true)
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", warnings)
+	}
+	// Project layer may override non-user-only settings:
+	if loaded.Preset != PresetMinimal {
+		t.Fatalf("expected project preset override minimal, got %q", loaded.Preset)
+	}
+	if loaded.ContextWarning != 65 {
+		t.Fatalf("expected project contextWarning=65, got %d", loaded.ContextWarning)
+	}
+	// User-only keys must remain from user layer:
+	if loaded.SidebarWidth != 52 {
+		t.Fatalf("expected user-only sidebarWidth=52 preserved, got %d", loaded.SidebarWidth)
+	}
+	if loaded.SidebarAnchor != SidebarAnchorBottom {
+		t.Fatalf("expected user-only sidebarAnchor=bottom preserved, got %q", loaded.SidebarAnchor)
+	}
+	if !loaded.NerdFont || !loaded.ShowFooter {
+		t.Fatal("expected user-only nerdFont and showFooter preserved")
+	}
+}
+
+func TestRunActivityTrackerTimingAndTools(t *testing.T) {
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	tracker := NewRunActivityTracker("/repo", func() time.Time { return now })
+
+	tracker.StartRun()
+	tracker.StartTurn(0)
+	tracker.StartResponse()
+	now = now.Add(250 * time.Millisecond)
+	tracker.UpdateResponseEstimate(10)
+	now = now.Add(1000 * time.Millisecond)
+	tracker.FinishResponse(100)
+
+	tracker.StartTool("call-1", "read", map[string]any{"path": "/repo/src/main.go"})
+	now = now.Add(120 * time.Millisecond)
+	tracker.FinishTool("call-1", "read", false)
+
+	tracker.StartTool("call-2", "bash", map[string]any{"command": "go test ./..."})
+	now = now.Add(80 * time.Millisecond)
+	tracker.FinishTool("call-2", "bash", true)
+
+	tracker.Settle()
+	snap := tracker.Snapshot()
+
+	if snap.Phase != PhaseSettled {
+		t.Fatalf("expected settled phase, got %q", snap.Phase)
+	}
+	if snap.Performance == nil || snap.Performance.TTFTMs != 250 || !snap.Performance.HasTPS {
+		t.Fatalf("unexpected performance: %+v", snap.Performance)
+	}
+	if snap.CompletedCount != 1 || snap.FailedCount != 1 {
+		t.Fatalf("expected 1 completed, 1 failed; got %d / %d", snap.CompletedCount, snap.FailedCount)
+	}
+	if len(snap.RecentTools) != 2 || snap.RecentTools[0].Name != "bash" || snap.RecentTools[1].Summary != "src/main.go" {
+		t.Fatalf("unexpected recent tools: %+v", snap.RecentTools)
+	}
+	if !snap.IsCompletionGlowing(now.Add(1 * time.Second)) {
+		t.Fatal("expected completion glow within 3s")
+	}
+	if snap.IsCompletionGlowing(now.Add(4 * time.Second)) {
+		t.Fatal("expected completion glow expired after 3s")
+	}
+}
+
+func TestParseWorkspacePulse(t *testing.T) {
+	porcelain := strings.Join([]string{
+		" M src/main.go",
+		"?? notes.txt",
+		"UU conflict.go",
+	}, "\n")
+	numstat := "12\t3\tsrc/main.go\n"
+	pulse := ParseWorkspacePulse("main", porcelain, numstat)
+	if pulse.Status != PulseConflict || !pulse.Dirty {
+		t.Fatalf("expected conflict + dirty, got %+v", pulse)
+	}
+	if pulse.Conflicts != 1 || pulse.LinesAdded != 12 || pulse.LinesRemoved != 3 || pulse.UntrackedFiles != 1 {
+		t.Fatalf("unexpected pulse counts: %+v", pulse)
+	}
+	if len(pulse.Files) != 3 || pulse.Files[0].Status != FileStatusConflict {
+		t.Fatalf("expected conflict file sorted first, got %+v", pulse.Files)
+	}
+}
+
+func TestTodosFromDetails(t *testing.T) {
+	classic, ok := TodosFromDetails(map[string]any{
+		"todos": []any{
+			map[string]any{"id": 1.0, "text": "Write tests\x1b[31m", "done": false},
+			map[string]any{"id": 2.0, "text": "Ship", "done": true},
+		},
+	})
+	if !ok || len(classic) != 2 || classic[0].Text != "Write tests" || classic[1].Status != TodoCompleted {
+		t.Fatalf("unexpected classic todos: %+v", classic)
+	}
+
+	tasks, ok := TodosFromDetails(map[string]any{
+		"tasks": []any{
+			map[string]any{"id": 1.0, "subject": "Port config", "status": "in_progress"},
+		},
+	})
+	if !ok || len(tasks) != 1 || tasks[0].Status != TodoInProgress {
+		t.Fatalf("unexpected task todos: %+v", tasks)
+	}
+}
+
+func TestSanitizeInlineStripsControlAndANSI(t *testing.T) {
+	got := SanitizeInline("\x1b[31mhello\x1b[0m\t\r\nworld\x07\x1b]0;title\x07!")
+	if got != "hello world !" {
+		t.Fatalf("unexpected sanitized string: %q", got)
+	}
+}
+
+func TestCompletionNotifierDeduplicatesAndRespectsPlatform(t *testing.T) {
+	var mu sync.Mutex
+	var calls []string
+	done := make(chan struct{}, 2)
+	notifier := NewCompletionNotifier(
+		func() bool { return true },
+		"darwin",
+		func(_ context.Context, name string, args []string, _ []string) error {
+			mu.Lock()
+			calls = append(calls, name+" "+strings.Join(args, " "))
+			mu.Unlock()
+			done <- struct{}{}
+			return nil
+		},
+	)
+
+	notifier.RunStarted()
+	notifier.TurnSettled(CompletionNotification{ProjectName: "pig-atelier", CompletedToolCount: 2})
+	notifier.TurnSettled(CompletionNotification{ProjectName: "pig-atelier", CompletedToolCount: 2})
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for notification")
+	}
+	time.Sleep(30 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 1 || !strings.HasPrefix(calls[0], "osascript ") {
+		t.Fatalf("expected 1 osascript call, got %v", calls)
+	}
+}
+
+func TestInspectWorkspacePulseNotRepo(t *testing.T) {
+	pulse := InspectWorkspacePulse(context.Background(), "/tmp/not-a-repo", func(_ context.Context, _ string, _ ...string) (string, error) {
+		return "", errors.New("not a git repository")
+	})
+	if pulse.Status != PulseNotRepo {
+		t.Fatalf("expected PulseNotRepo, got %q", pulse.Status)
+	}
+}
+
+func TestPublishedStateJSONRoundTrip(t *testing.T) {
+	rt := NewRuntime(filepath.Join(t.TempDir(), ConfigFileName), time.Now, nil, nil)
+	snap := rt.Snapshot()
+	data, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatalf("marshal failed: %v", err)
+	}
+	var decoded PublishedState
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if decoded.Config.Preset != PresetEditorial || !decoded.SidebarVisible {
+		t.Fatalf("unexpected decoded state: %+v", decoded)
+	}
+}

@@ -1,0 +1,19 @@
+name: pig-atelier
+description: "Go port of michaelmjhhhh/pi-atelier on PiG v0.9.0: responsive status rail, live activity sidebar, workspace pulse, session recap, completion notifications, and /atelier controls as a fused binary."
+release:
+  version: 0.1.0
+build:
+  extensionRealization: fused
+  targets: [linux/amd64, linux/arm64, darwin/arm64, darwin/amd64, windows/amd64]
+packages:
+  pi-atelier: local:../../components/pi-atelier
+extensions:
+  - name: pi-atelier
+    origins: [package:pi-atelier]
+skills: []
+slots:
+  frontend:
+    member: ./frontend
+discovery:
+  extensions: [user, workspace]
+  skills: [user, workspace]
