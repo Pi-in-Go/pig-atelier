@@ -33,10 +33,18 @@ type consoleScreenBufferInfo struct {
 	MaximumWindowSize coord
 }
 
-func queryTerminalSize() (cols, rows int, ok bool) {
-	h, err := syscall.GetStdHandle(syscall.STD_OUTPUT_HANDLE)
-	if err != nil {
-		return 0, 0, false
+func defaultStdoutFD() uintptr {
+	return 0
+}
+
+func queryTerminalSize(fd uintptr) (cols, rows int, ok bool) {
+	h := syscall.Handle(fd)
+	if h == 0 {
+		var err error
+		h, err = syscall.GetStdHandle(syscall.STD_OUTPUT_HANDLE)
+		if err != nil {
+			return 0, 0, false
+		}
 	}
 	var info consoleScreenBufferInfo
 	r1, _, _ := procGetConsoleScreenBufferInfo.Call(uintptr(h), uintptr(unsafe.Pointer(&info)))
@@ -53,7 +61,7 @@ func queryTerminalSize() (cols, rows int, ok bool) {
 
 func watchResize(onResize func()) func() {
 	done := make(chan struct{})
-	lastC, lastR, _ := queryTerminalSize()
+	lastC, lastR, _ := queryTerminalSize(0)
 	go func() {
 		ticker := time.NewTicker(250 * time.Millisecond)
 		defer ticker.Stop()
@@ -62,7 +70,7 @@ func watchResize(onResize func()) func() {
 			case <-done:
 				return
 			case <-ticker.C:
-				if c, r, ok := queryTerminalSize(); ok && (c != lastC || r != lastR) {
+				if c, r, ok := queryTerminalSize(0); ok && (c != lastC || r != lastR) {
 					lastC, lastR = c, r
 					onResize()
 				}
@@ -70,6 +78,10 @@ func watchResize(onResize func()) func() {
 		}
 	}()
 	return func() {
-		close(done)
+		select {
+		case <-done:
+		default:
+			close(done)
+		}
 	}
 }

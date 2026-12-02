@@ -201,3 +201,78 @@ func TestF6ShortcutSendsAtelierCommand(t *testing.T) {
 		t.Fatalf("expected /atelier command sent, got %v", sent)
 	}
 }
+
+func TestHostLinesPreserveSGRAndBrackets(t *testing.T) {
+	s, _ := openTestSession(t, 100, 24, nil)
+	_ = s.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Insert, Region: fe.RegionMain, ID: "ctx", Index: 0, Node: fe.Lines{
+				Lines: []string{
+					"\x1b[38;5;244m[Context]\x1b[0m",
+					"\x1b[38;5;244m[Skills]\x1b[0m\x1b]0;evil\x07",
+				},
+			}},
+		},
+	})
+	screen := s.RenderScreen()
+	plain := SanitizeTerminalText(strings.Join(screen, "\n"))
+	if !strings.Contains(plain, "[Context]") || !strings.Contains(plain, "[Skills]") {
+		t.Fatalf("expected [Context] and [Skills] intact (not clipped), got:\n%s", plain)
+	}
+	raw := strings.Join(screen, "\n")
+	if !strings.Contains(raw, "\x1b[38;5;244m") {
+		t.Fatalf("expected valid SGR color sequence preserved on fe.Lines")
+	}
+	if strings.Contains(raw, "\x1b]0;evil") {
+		t.Fatalf("expected OSC sequence stripped from fe.Lines")
+	}
+}
+
+func TestTranscriptScrollingJumpIndicatorAndCtrlE(t *testing.T) {
+	s, _ := openTestSession(t, 100, 16, nil)
+	var ops []fe.Op
+	for i := range 25 {
+		ops = append(ops, fe.Op{
+			Kind: fe.Insert, Region: fe.RegionMain, ID: "m" + string(rune('a'+i)), Index: i,
+			Node: fe.MarkdownText{Role: fe.RoleAssistant, Text: "line item with `code` and **bold**"},
+		})
+	}
+	ops = append(ops,
+		fe.Op{Kind: fe.Insert, Region: fe.RegionMain, ID: "t1", Index: 25, Node: fe.ToolCard{
+			Name: "read", Header: "read main.go", Status: fe.ToolDone, Output: "secret output line",
+		}},
+		fe.Op{Kind: fe.Insert, Region: fe.RegionMain, ID: "t2", Index: 26, Node: fe.ToolCard{
+			Name: "grep", Header: "grep foo", Status: fe.ToolDone, Output: "second output",
+		}},
+		fe.Op{Kind: fe.Insert, Region: fe.RegionDock, ID: "ed", Index: 0, Node: fe.Editor{
+			Text: "hello\t\x1bworld", Cursor: 5, Sendable: true,
+		}},
+	)
+	if err := s.Apply(fe.Frame{Ops: ops}); err != nil {
+		t.Fatal(err)
+	}
+	// Consecutive tool cards collapsed by default.
+	screen := s.RenderScreen()
+	plain := SanitizeTerminalText(strings.Join(screen, "\n"))
+	if !strings.Contains(plain, "2 tool calls completed") {
+		t.Fatalf("expected collapsed tool group, got:\n%s", plain)
+	}
+	// PgUp scrolls up and shows Jump to latest ↓.
+	if !s.HandleInput("\x1b[5~") {
+		t.Fatal("expected PgUp to be handled")
+	}
+	scrolled := SanitizeTerminalText(strings.Join(s.RenderScreen(), "\n"))
+	if !strings.Contains(scrolled, "Jump to latest ↓") {
+		t.Fatalf("expected Jump to latest indicator after PgUp, got:\n%s", scrolled)
+	}
+	// Ctrl+E expands tool cards and shows output.
+	if !s.HandleInput("\x05") {
+		t.Fatal("expected Ctrl+E to be handled")
+	}
+	// Scroll back to bottom.
+	s.scrollOffset = 0
+	expanded := SanitizeTerminalText(strings.Join(s.RenderScreen(), "\n"))
+	if !strings.Contains(expanded, "secret output line") {
+		t.Fatalf("expected expanded tool output after Ctrl+E, got:\n%s", expanded)
+	}
+}

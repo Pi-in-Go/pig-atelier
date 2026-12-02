@@ -678,169 +678,20 @@ func (r *Runtime) applyPreset(ctx sdk.Context, preset PresetName) error {
 }
 
 func (r *Runtime) openControlCenter(ctx sdk.Context) error {
-	r.mu.Lock()
-	cfg := r.config
-	vis := r.sidebarVisible
-	mode := r.sidebarMode
-	r.mu.Unlock()
-
-	options := []string{
-		fmt.Sprintf("Sidebar: %s (toggle)", sidebarStatusText(vis, mode)),
-		fmt.Sprintf("Sidebar mode: %s (switch auto/manual)", mode),
-		fmt.Sprintf("Status rail preset: %s", cfg.Preset),
-		"Settings: General (font, footer, notifications)",
-		"Settings: Status rail (presets & density)",
-		"Settings: Sidebar (style, anchor, reserved rows, panels)",
-		"Settings: Session recap",
-	}
-	choice, ok, err := ctx.Select("Pi Atelier Control Center", options)
-	if err != nil || !ok {
-		return nil
-	}
-	selected, _ := choice.(string)
-	switch selected {
-	case options[0]:
-		return r.handleSidebarCommand(ctx, nil)
-	case options[1]:
-		if mode == SidebarModeManual {
-			return r.handleSidebarCommand(ctx, []string{"auto"})
-		}
-		return r.handleSidebarCommand(ctx, []string{"manual"})
-	case options[2]:
-		next := PresetMinimal
-		if cfg.Preset == PresetMinimal {
-			next = PresetClassic
-		} else if cfg.Preset == PresetClassic {
-			next = PresetEditorial
-		}
-		return r.applyPreset(ctx, next)
-	case options[3]:
-		return r.openSettingsMenu(ctx, "general")
-	case options[4]:
-		return r.openSettingsMenu(ctx, "rail")
-	case options[5]:
-		return r.openSettingsMenu(ctx, "sidebar")
-	case options[6]:
-		return r.openSettingsMenu(ctx, "recap")
-	}
-	return nil
+	return r.openSettingsMenu(ctx, "general")
 }
 
 func (r *Runtime) openSettingsMenu(ctx sdk.Context, page string) error {
-	r.mu.Lock()
-	cfg := r.config
-	r.mu.Unlock()
-
-	var options []string
-	switch page {
-	case "rail":
-		options = []string{
-			fmt.Sprintf("Preset: editorial (%s)", markCurrent(cfg.Preset == PresetEditorial)),
-			fmt.Sprintf("Preset: minimal (%s)", markCurrent(cfg.Preset == PresetMinimal)),
-			fmt.Sprintf("Preset: classic (%s)", markCurrent(cfg.Preset == PresetClassic)),
-			fmt.Sprintf("Density: %s (toggle)", cfg.Density),
-			fmt.Sprintf("Performance (TTFT/TPS): %s (toggle)", onOff(cfg.SegmentVisible(SegmentPerformance))),
-		}
-	case "sidebar":
-		options = []string{
-			fmt.Sprintf("Show at startup: %s (toggle)", onOff(cfg.ShowSidebarOnStartup)),
-			fmt.Sprintf("Style: %s (toggle framed/minimal)", cfg.SidebarStyle),
-			fmt.Sprintf("Anchor: %s (toggle top/bottom)", cfg.SidebarAnchor),
-			fmt.Sprintf("Reserve Activity tool rows: %s (toggle)", onOff(cfg.ReserveSidebarToolRows)),
-			fmt.Sprintf("Show tool names: %s (toggle)", onOff(cfg.ShowSidebarToolNames)),
-			fmt.Sprintf("Session panel: %s (toggle)", onOff(cfg.PanelVisible("session"))),
-		}
-	case "recap":
-		options = []string{
-			fmt.Sprintf("Session panel: %s (toggle)", onOff(cfg.PanelVisible("session"))),
-			fmt.Sprintf("Session recap: %s (toggle)", onOff(cfg.SessionRecap)),
-		}
-	default: // general
-		options = []string{
-			fmt.Sprintf("Nerd Font icons: %s (toggle)", onOff(cfg.NerdFont)),
-			fmt.Sprintf("Atelier footer: %s (toggle)", onOff(cfg.ShowFooter)),
-			fmt.Sprintf("Completion notifications: %s (toggle)", onOff(cfg.CompletionNotifications)),
-		}
+	ws := NewSettingsWorkspaceOverlay(r, func() { r.publish(ctx) }, page)
+	_, err := ctx.Custom(ws, sdk.RemoteOverlayOptions{
+		Overlay: true,
+		OverlayOptions: &sdk.OverlayOptions{
+			Anchor: "center",
+		},
+	})
+	if err != nil {
+		ctx.Notify(fmt.Sprintf("Could not open Atelier Settings: %v", err), "warning")
 	}
-
-	choice, ok, err := ctx.Select("Pi Atelier Settings — "+page, options)
-	if err != nil || !ok {
-		return nil
-	}
-	selected, _ := choice.(string)
-
-	r.mu.Lock()
-	switch page {
-	case "rail":
-		switch selected {
-		case options[0]:
-			r.config.ApplyPreset(PresetEditorial)
-		case options[1]:
-			r.config.ApplyPreset(PresetMinimal)
-		case options[2]:
-			r.config.ApplyPreset(PresetClassic)
-		case options[3]:
-			if r.config.Density == DensityComfortable {
-				r.config.Density = DensityCompact
-			} else {
-				r.config.Density = DensityComfortable
-			}
-		case options[4]:
-			for i := range r.config.SegmentLayout {
-				if r.config.SegmentLayout[i].ID == SegmentPerformance {
-					r.config.SegmentLayout[i].Visible = !r.config.SegmentLayout[i].Visible
-				}
-			}
-		}
-	case "sidebar":
-		switch selected {
-		case options[0]:
-			r.config.ShowSidebarOnStartup = !r.config.ShowSidebarOnStartup
-		case options[1]:
-			if r.config.SidebarStyle == SidebarStyleFramed {
-				r.config.SidebarStyle = SidebarStyleMinimal
-			} else {
-				r.config.SidebarStyle = SidebarStyleFramed
-			}
-		case options[2]:
-			if r.config.SidebarAnchor == SidebarAnchorTop {
-				r.config.SidebarAnchor = SidebarAnchorBottom
-			} else {
-				r.config.SidebarAnchor = SidebarAnchorTop
-			}
-		case options[3]:
-			r.config.ReserveSidebarToolRows = !r.config.ReserveSidebarToolRows
-		case options[4]:
-			r.config.ShowSidebarToolNames = !r.config.ShowSidebarToolNames
-		case options[5]:
-			r.config.SetPanelVisible("session", !r.config.PanelVisible("session"))
-		}
-	case "recap":
-		switch selected {
-		case options[0]:
-			r.config.SetPanelVisible("session", !r.config.PanelVisible("session"))
-		case options[1]:
-			r.config.SessionRecap = !r.config.SessionRecap
-		}
-	default:
-		switch selected {
-		case options[0]:
-			r.config.NerdFont = !r.config.NerdFont
-		case options[1]:
-			r.config.ShowFooter = !r.config.ShowFooter
-		case options[2]:
-			r.config.CompletionNotifications = !r.config.CompletionNotifications
-		}
-	}
-	updated := r.config
-	path := r.userConfigPath
-	r.mu.Unlock()
-
-	if path != "" {
-		_ = SaveConfig(path, updated)
-	}
-	r.publish(ctx)
-	ctx.Notify("Atelier settings saved", "info")
 	return nil
 }
 

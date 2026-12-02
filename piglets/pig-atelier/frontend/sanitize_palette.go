@@ -129,6 +129,61 @@ func SanitizeTerminalText(s string) string {
 	return b.String()
 }
 
+// SanitizeHostSGR preserves valid ANSI SGR sequences (\x1b[...m) emitted by the
+// PiG host (e.g. startup [Context]/[Skills] lines and custom overlay components)
+// while stripping non-SGR escape sequences (OSC/DCS/cursor moves) and C0/C1
+// control bytes so host-styled text is never corrupted or clipped.
+func SanitizeHostSGR(s string) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b {
+			if i+1 < len(s) && s[i+1] == '[' {
+				j := i + 2
+				for j < len(s) && ((s[j] >= '0' && s[j] <= '9') || s[j] == ';' || s[j] == ':') {
+					j++
+				}
+				if j < len(s) && s[j] == 'm' {
+					b.WriteString(s[i : j+1])
+					i = j + 1
+					continue
+				}
+			}
+			i = skipEscapeSeq(s, i)
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			i++
+			continue
+		}
+		i += size
+		if r == '\t' {
+			b.WriteString("    ")
+			continue
+		}
+		if r == '\r' || r == '\n' {
+			b.WriteByte(' ')
+			continue
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || unicode.IsControl(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func paintBg(r, g, b uint8, text string) string {
+	return fmt.Sprintf("\x1b[48;2;%d;%d;%dm%s\x1b[49m", r, g, b, text)
+}
+
+func paintFgBg(fg, bg rgb, text string) string {
+	return fmt.Sprintf("\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm%s\x1b[0m", fg.r, fg.g, fg.b, bg.r, bg.g, bg.b, text)
+}
 func skipEscapeSeq(s string, i int) int {
 	if i+1 >= len(s) {
 		return len(s)

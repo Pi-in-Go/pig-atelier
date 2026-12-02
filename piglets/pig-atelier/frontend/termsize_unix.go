@@ -18,11 +18,15 @@ type winsize struct {
 	Ypixel uint16
 }
 
-func queryTerminalSize() (cols, rows int, ok bool) {
+func defaultStdoutFD() uintptr {
+	return uintptr(syscall.Stdout)
+}
+
+func queryTerminalSize(fd uintptr) (cols, rows int, ok bool) {
 	var ws winsize
 	_, _, errno := syscall.Syscall(
 		syscall.SYS_IOCTL,
-		uintptr(syscall.Stdout),
+		fd,
 		uintptr(tiocgwinsz),
 		uintptr(unsafe.Pointer(&ws)),
 	)

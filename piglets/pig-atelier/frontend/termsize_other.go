@@ -2,7 +2,11 @@
 
 package frontend
 
-func queryTerminalSize() (cols, rows int, ok bool) {
+func defaultStdoutFD() uintptr {
+	return 0
+}
+
+func queryTerminalSize(_ uintptr) (cols, rows int, ok bool) {
 	return 0, 0, false
 }
 

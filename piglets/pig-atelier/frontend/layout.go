@@ -555,21 +555,29 @@ func renderSidebar(width, height int, footer *fe.Footer, st atelierState, workin
 
 		toolRows := 0
 		for i, tool := range st.RunActivity.ActiveTools {
-			if i >= 3 {
+			if i >= reservedToolRows {
 				break
 			}
 			label := SanitizeTerminalText(tool.Name)
 			if tool.Summary != "" {
 				label += " " + SanitizeTerminalText(tool.Summary)
 			}
-			body = append(body, splitRowANSI(paint(rolePrimary, truncatePlain(label, bodyW-10)), paint(roleWorking, "running"), bodyW))
+			body = append(body, splitRowANSI(paint(rolePrimary, truncatePlain(label, max(8, bodyW-10))), paint(roleWorking, "running"), bodyW))
 			toolRows++
 		}
 		for i, tool := range st.RunActivity.RecentTools {
-			if toolRows >= 3 || i >= 3 {
+			if toolRows >= reservedToolRows || i >= reservedToolRows {
 				break
 			}
-			stLabel := paint(roleReady, "done")
+			durStr := "done"
+			if tool.DurationMs > 0 {
+				if tool.DurationMs < 1000 {
+					durStr = "done <1s"
+				} else {
+					durStr = "done " + fmtTTFT(float64(tool.DurationMs))
+				}
+			}
+			stLabel := paint(roleReady, durStr)
 			if tool.Status == "failed" {
 				stLabel = paint(roleError, "failed")
 			}
@@ -577,8 +585,14 @@ func renderSidebar(width, height int, footer *fe.Footer, st atelierState, workin
 			if tool.Summary != "" {
 				label += " " + SanitizeTerminalText(tool.Summary)
 			}
-			body = append(body, splitRowANSI(paint(roleMuted, truncatePlain(label, bodyW-10)), stLabel, bodyW))
+			body = append(body, splitRowANSI(paint(roleMuted, truncatePlain(label, max(8, bodyW-12))), stLabel, bodyW))
 			toolRows++
+		}
+		if cfg.ReserveSidebarToolRows {
+			for toolRows < reservedToolRows {
+				body = append(body, paint(roleDim, "·"))
+				toolRows++
+			}
 		}
 		if st.RunActivity.CompletedCount > 0 || st.RunActivity.FailedCount > 0 {
 			body = append(body, paint(roleReady, fmt.Sprintf("tools %d done · %d failed", st.RunActivity.CompletedCount, st.RunActivity.FailedCount)))

@@ -236,3 +236,47 @@ func TestPublishedStateJSONRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected decoded state: %+v", decoded)
 	}
 }
+
+func TestSettingsWorkspaceOverlayNavigationToggleAndPersistence(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), ConfigFileName)
+	rt := NewRuntime(cfgPath, time.Now, nil, nil)
+	ws := NewSettingsWorkspaceOverlay(rt, nil, "general")
+
+	lines := ws.Render(72)
+	if len(lines) < 12 {
+		t.Fatalf("expected rendered workspace modal >= 12 rows, got %d", len(lines))
+	}
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "Pi Atelier") || !strings.Contains(joined, "1:General") || !strings.Contains(joined, "3:Sidebar") {
+		t.Fatalf("missing expected workspace header/tabs:\n%s", joined)
+	}
+
+	// Switch to Sidebar tab via '3', move down to Style (index 2), toggle with Enter.
+	res, err := ws.HandleInput("3")
+	if err != nil || res.Done {
+		t.Fatalf("tab switch failed: %+v %v", res, err)
+	}
+	_, _ = ws.HandleInput("\x1b[B") // -> Sidebar mode
+	_, _ = ws.HandleInput("\x1b[B") // -> Style
+	before := rt.Snapshot().Config.SidebarStyle
+	_, _ = ws.HandleInput("\r") // toggle framed <-> minimal
+
+	wantStyle := SidebarStyleMinimal
+	if before == SidebarStyleMinimal {
+		wantStyle = SidebarStyleFramed
+	}
+	snap := rt.Snapshot()
+	if snap.Config.SidebarStyle != wantStyle {
+		t.Fatalf("expected SidebarStyle=%q after Enter toggle (from %q), got %q", wantStyle, before, snap.Config.SidebarStyle)
+	}
+	loaded, warns := LoadConfigFromPaths(cfgPath, "", false)
+	if len(warns) > 0 || loaded.SidebarStyle != wantStyle {
+		t.Fatalf("expected persisted SidebarStyle=%q, got %+v warns=%v", wantStyle, loaded, warns)
+	}
+
+	// Esc closes cleanly.
+	res, err = ws.HandleInput("\x1b")
+	if err != nil || !res.Done {
+		t.Fatalf("expected Esc to close workspace, got %+v %v", res, err)
+	}
+}
