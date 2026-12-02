@@ -84,7 +84,7 @@ func TestResponsiveSidebarWidthAndAutoHysteresis(t *testing.T) {
 }
 
 func TestRenderStatusRailAndSidebarPanels(t *testing.T) {
-	s, _ := openTestSession(t, 132, 30, nil)
+	s, _ := openTestSession(t, 132, 42, nil)
 
 	st := defaultAtelierState()
 	st.Config.ReserveSidebarToolRows = true
@@ -167,11 +167,11 @@ func TestRenderStatusRailAndSidebarPanels(t *testing.T) {
 	}
 
 	screen := s.RenderScreen()
-	if len(screen) != 30 {
-		t.Fatalf("expected 30 rows, got %d", len(screen))
+	if len(screen) != 42 {
+		t.Fatalf("expected 42 rows, got %d", len(screen))
 	}
-	joined := SanitizeTerminalText(strings.Join(screen, "\n"))
-	for _, want := range []string{"claude-sonnet-4", "TTFT", "320ms", "TPS", "48.5", "10%", "Activity", "Session", "Ship pig-atelier", "Workspace", "frontend/layout.go"} {
+	joined := strings.ToLower(SanitizeTerminalText(strings.Join(screen, "\n")))
+	for _, want := range []string{"claude-sonnet-4", "ttft", "320ms", "tps", "48.5", "10.0%", "activity", "session", "ship pig-atelier", "project", "frontend/layout.go", "usage"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected rendered screen to contain %q", want)
 		}

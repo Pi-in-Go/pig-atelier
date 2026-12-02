@@ -34,10 +34,12 @@ func (f *atelierFrontend) Open(env fe.Env) (fe.Session, error) {
 	}
 	cols := env.Columns
 	rows := 24
-	// Only probe stdout size when running against a real terminal (no test Columns override).
-	if cols <= 0 {
+	// Always query real terminal rows (and cols if env.Columns <= 0) when attached to a TTY.
+	// Only skip ioctl probing in unit tests that pass an explicit Columns AND a fake Getenv.
+	isTestHarness := env.Columns > 0 && env.Getenv != nil
+	if !isTestHarness {
 		if c, r, ok := queryTerminalSize(); ok {
-			if c > 0 {
+			if cols <= 0 && c > 0 {
 				cols = c
 			}
 			if r > 0 {
@@ -48,6 +50,9 @@ func (f *atelierFrontend) Open(env fe.Env) (fe.Session, error) {
 	if cols <= 0 {
 		cols = 80
 	}
+	if rows < 6 {
+		rows = 24
+	}
 	s := &session{
 		env:        env,
 		cols:       cols,
@@ -57,7 +62,7 @@ func (f *atelierFrontend) Open(env fe.Env) (fe.Session, error) {
 		dockNodes:  make([]treeNode, 0, 6),
 		overlays:   make([]treeNode, 0, 2),
 		now:        time.Now,
-		watchSizes: env.Columns <= 0,
+		watchSizes: !isTestHarness,
 	}
 	s.enterAltScreenLocked()
 	if s.watchSizes {
@@ -491,23 +496,25 @@ func (s *session) renderDockLocked(width int, working fe.Working, hasWorking boo
 	for _, item := range s.dockNodes {
 		switch n := item.node.(type) {
 		case fe.Editor:
-			lines = append(lines, paint(roleDim, strings.Repeat("─", width)))
+			rule := paintTint(roleReady, strings.Repeat("─", width), 0.35)
+			lines = append(lines, rule)
 			edLines := strings.Split(n.Text, "\n")
 			if len(edLines) == 0 || (len(edLines) == 1 && edLines[0] == "") {
 				ph := SanitizeTerminalText(n.Placeholder)
 				if ph == "" {
 					ph = "Ask anything... (/atelier or F6)"
 				}
-				lines = append(lines, paint(roleAccent, "❯ ")+paint(roleDim, truncatePlain(ph, width-2)))
+				lines = append(lines, " "+paint(roleAccent, "❯ ")+paint(roleDim, truncatePlain(ph, width-4)))
 			} else {
 				for i, l := range edLines {
-					lead := "  "
+					lead := "   "
 					if i == 0 {
-						lead = paint(roleAccent, "❯ ")
+						lead = " " + paint(roleAccent, "❯ ")
 					}
-					lines = append(lines, lead+paint(rolePrimary, truncatePlain(l, width-2)))
+					lines = append(lines, lead+paint(rolePrimary, truncatePlain(l, width-4)))
 				}
 			}
+			lines = append(lines, rule)
 		case fe.Selector:
 			lines = append(lines, paint(roleAccent, strings.Repeat("─", width)))
 			if n.Title != "" {

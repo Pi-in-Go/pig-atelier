@@ -139,7 +139,7 @@ func defaultAtelierState() atelierState {
 			CurrencyDecimals:     3,
 			ShowSidebarOnStartup: true,
 			SidebarWidth:         defaultSidebarCols,
-			SidebarStyle:         "framed",
+			SidebarStyle:         "minimal",
 			SidebarAnchor:        "top",
 			ShowFooter:           true,
 			SegmentLayout: []layoutEntry{
@@ -286,24 +286,20 @@ func renderStatusRail(width int, footer *fe.Footer, st atelierState, working boo
 		}
 		switch act {
 		case "working":
-			leftParts = append(leftParts, paintBold(roleWorking, "WORKING"))
+			leftParts = append(leftParts, paintBold(roleWorking, "◆ WORKING"))
 		case "error":
 			leftParts = append(leftParts, paintBold(roleError, "× ERROR"))
 		default:
-			leftParts = append(leftParts, paintBold(roleReady, "READY"))
+			leftParts = append(leftParts, paintBold(roleReady, "● READY"))
 		}
 	}
 
 	if cfg.segmentVisible("model") && footer != nil {
 		if cfg.fieldVisible("model") && footer.Model != "" {
-			leftParts = append(leftParts, paintBold(roleAccent, truncatePlain(footer.Model, 28)))
+			leftParts = append(leftParts, paint(rolePrimary, truncatePlain(footer.Model, 28)))
 		}
 		if cfg.fieldVisible("thinking") && footer.ThinkingLevel != "" {
-			r := roleAccent
-			if footer.ThinkingLevel == "off" {
-				r = roleDim
-			}
-			leftParts = append(leftParts, paint(roleMuted, "think")+" "+paint(r, SanitizeTerminalText(footer.ThinkingLevel)))
+			leftParts = append(leftParts, paint(roleMuted, SanitizeTerminalText(footer.ThinkingLevel)))
 		}
 	}
 
@@ -317,7 +313,7 @@ func renderStatusRail(width int, footer *fe.Footer, st atelierState, working boo
 			if st.WorkspacePulse.Dirty {
 				dirtyMark = "*"
 			}
-			leftParts = append(leftParts, paint(roleMuted, "git")+" "+paint(rolePrimary, truncatePlain(branch, 22)+dirtyMark))
+			leftParts = append(leftParts, paint(rolePrimary, truncatePlain(branch, 22)+dirtyMark))
 		}
 	}
 
@@ -328,6 +324,14 @@ func renderStatusRail(width int, footer *fe.Footer, st atelierState, working boo
 		if cfg.fieldVisible("output") {
 			rightParts = append(rightParts, paint(roleMuted, "out")+" "+paint(roleOutput, fmtTokens(footer.UsageTotals.Output)))
 		}
+		if cfg.fieldVisible("cache") && (footer.UsageTotals.CacheRead > 0 || footer.UsageTotals.Input > 0) {
+			totalIn := footer.UsageTotals.Input + footer.UsageTotals.CacheRead
+			hitPct := 0.0
+			if totalIn > 0 {
+				hitPct = (float64(footer.UsageTotals.CacheRead) / float64(totalIn)) * 100.0
+			}
+			rightParts = append(rightParts, paint(roleMuted, "cache")+" "+paint(roleCache, fmt.Sprintf("%.0f%%", hitPct)))
+		}
 		if cfg.fieldVisible("cost") {
 			dec := cfg.CurrencyDecimals
 			if dec < 0 || dec > 6 {
@@ -335,7 +339,7 @@ func renderStatusRail(width int, footer *fe.Footer, st atelierState, working boo
 			}
 			costStr := fmt.Sprintf("$%.*f", dec, footer.UsageTotals.Cost)
 			if footer.UsingSubscription {
-				costStr += " (sub)"
+				costStr += paint(roleMuted, " (sub)")
 			}
 			rightParts = append(rightParts, paint(roleCost, costStr))
 		}
@@ -360,7 +364,7 @@ func renderStatusRail(width int, footer *fe.Footer, st atelierState, working boo
 		ctxRole := roleContext
 		if !footer.ContextUsage.Unknown && footer.ContextUsage.ContextWindow > 0 {
 			pct := footer.ContextUsage.Percent
-			ctxPct = fmt.Sprintf("%.0f%%", pct)
+			ctxPct = fmt.Sprintf("%.1f%%", pct)
 			if pct >= float64(cfg.ContextDanger) {
 				ctxRole = roleError
 			} else if pct >= float64(cfg.ContextWarning) {
@@ -371,16 +375,16 @@ func renderStatusRail(width int, footer *fe.Footer, st atelierState, working boo
 	}
 
 	if cfg.segmentVisible("menu") {
-		rightParts = append(rightParts, paint(roleMuted, "F6"))
+		rightParts = append(rightParts, paintBold(roleAccent, "\\A"))
 	}
 
-	sep := " " + paint(roleDim, "|") + " "
-	left := strings.Join(leftParts, sep)
-	right := strings.Join(rightParts, sep)
+	leftSep := " " + paint(roleDim, "·") + " "
+	rightSep := "  "
+	left := " " + strings.Join(leftParts, leftSep)
+	right := strings.Join(rightParts, rightSep) + " "
 
-	// Responsive drop when tight: drop middle right items first while preserving context + activity.
 	if visibleWidth(left)+visibleWidth(right)+2 > width && len(rightParts) > 2 {
-		right = rightParts[len(rightParts)-2] + sep + rightParts[len(rightParts)-1]
+		right = rightParts[len(rightParts)-2] + rightSep + rightParts[len(rightParts)-1] + " "
 	}
 	_ = now
 	return splitRowANSI(left, right, width)
@@ -391,24 +395,26 @@ func renderSidebar(width, height int, footer *fe.Footer, st atelierState, workin
 	if width <= 0 || height <= 0 {
 		return nil
 	}
-	innerW := width - 2
-	if innerW < 4 {
-		innerW = 4
+	innerW := width - 3 // 1 divider + 1 left pad + 1 right pad
+	if innerW < 10 {
+		innerW = 10
 	}
 	cfg := st.Config
-	minimal := cfg.SidebarStyle == "minimal"
+	framed := cfg.SidebarStyle == "framed"
 
 	var rows []string
-	appendPanel := func(title string, rightHeader string, accent role, frameRole role, body []string) {
-		if minimal {
-			rows = append(rows, splitRowANSI(paintBold(frameRole, "✦ "+title), paint(roleDim, rightHeader), innerW))
-			for _, line := range body {
-				rows = append(rows, padRightANSI("  "+line, innerW))
+	appendSection := func(title string, rightHeader string, accent role, frameRole role, body []string) {
+		if !framed {
+			hdr := paint(roleMuted, strings.ToUpper(title))
+			if rightHeader != "" {
+				rows = append(rows, splitRowANSI(hdr, paint(roleDim, rightHeader), innerW))
+			} else {
+				rows = append(rows, hdr)
 			}
+			rows = append(rows, body...)
 			rows = append(rows, "")
 			return
 		}
-		// Framed rounded panel.
 		titleChunk := "─ " + paintBold(accent, "✦ "+title) + " "
 		rightChunk := ""
 		if rightHeader != "" {
@@ -418,24 +424,102 @@ func renderSidebar(width, height int, footer *fe.Footer, st atelierState, workin
 		if barBudget < 1 {
 			barBudget = 1
 		}
-		topLine := paintTint(frameRole, "╭", 0.5) + titleChunk + paintTint(frameRole, strings.Repeat("─", barBudget), 0.5) + rightChunk + paintTint(frameRole, "╮", 0.5)
+		topLine := paintTint(frameRole, "╭", 0.45) + titleChunk + paintTint(frameRole, strings.Repeat("─", barBudget), 0.45) + rightChunk + paintTint(frameRole, "╮", 0.45)
 		rows = append(rows, padRightANSI(topLine, innerW))
-
 		contentW := innerW - 4
-		if contentW < 1 {
-			contentW = 1
+		if contentW < 4 {
+			contentW = 4
 		}
-		borderV := paintTint(frameRole, "│", 0.5)
+		borderV := paintTint(frameRole, "│", 0.45)
 		for _, line := range body {
 			rows = append(rows, borderV+" "+padRightANSI(line, contentW)+" "+borderV)
 		}
-		botLine := paintTint(frameRole, "╰"+strings.Repeat("─", innerW-2)+"╯", 0.5)
-		rows = append(rows, botLine)
+		rows = append(rows, paintTint(frameRole, "╰"+strings.Repeat("─", innerW-2)+"╯", 0.45))
 		rows = append(rows, "")
 	}
 
-	// 1. Session panel (opt-in)
-	if cfg.panelVisible("session") {
+	bodyW := innerW
+	if framed {
+		bodyW = innerW - 4
+		if bodyW < 4 {
+			bodyW = 4
+		}
+	}
+
+	// 1. Project / Workspace section
+	if cfg.panelVisible("workspace") {
+		var body []string
+		if footer != nil && footer.Cwd != "" {
+			cwdClean := SanitizeTerminalText(footer.Cwd)
+			parts := strings.Split(strings.TrimRight(cwdClean, "/"), "/")
+			projName := parts[len(parts)-1]
+			if projName != "" {
+				body = append(body, paintBold(rolePrimary, truncatePlain(projName, bodyW)))
+			}
+			body = append(body, paint(roleMuted, truncatePlain(cwdClean, bodyW)))
+		}
+		branch := st.WorkspacePulse.Branch
+		if branch == "" && footer != nil {
+			branch = footer.GitBranch
+		}
+		if branch != "" {
+			statusText := paint(roleReady, "clean")
+			if st.WorkspacePulse.Status == "conflict" {
+				statusText = paintBold(roleError, fmt.Sprintf("%d conflict(s)", st.WorkspacePulse.Conflicts))
+			} else if st.WorkspacePulse.Dirty || st.WorkspacePulse.Status == "changed" {
+				statusText = paint(roleWorking, fmt.Sprintf("%d changed", st.WorkspacePulse.TrackedFiles+st.WorkspacePulse.UntrackedFiles))
+			}
+			body = append(body, paint(roleAccent, truncatePlain(branch, bodyW-12))+" "+paint(roleDim, "·")+" "+statusText)
+		}
+		if st.WorkspacePulse.Status == "changed" {
+			for i, f := range st.WorkspacePulse.Files {
+				if i >= 4 {
+					body = append(body, paint(roleDim, fmt.Sprintf("+%d more files", len(st.WorkspacePulse.Files)-4)))
+					break
+				}
+				stat := paint(roleSuccess, fmt.Sprintf("+%d", f.Added)) + " " + paint(roleError, fmt.Sprintf("-%d", f.Removed))
+				if f.Status == "new" {
+					stat = paint(roleSuccess, "new")
+				}
+				body = append(body, splitRowANSI(paint(rolePrimary, truncatePlain(f.Path, bodyW-10)), stat, bodyW))
+			}
+		}
+		if len(body) > 0 {
+			appendSection("Project", "", roleAccent, roleDim, body)
+		}
+	}
+
+	// 2. Agent section (model + thinking + status)
+	if footer != nil && footer.Model != "" {
+		var body []string
+		body = append(body, paintBold(rolePrimary, truncatePlain(footer.Model, bodyW)))
+		sub := ""
+		if footer.Provider != "" {
+			sub = SanitizeTerminalText(footer.Provider)
+		}
+		if footer.ThinkingLevel != "" {
+			if sub != "" {
+				sub += " · "
+			}
+			sub += SanitizeTerminalText(footer.ThinkingLevel)
+		}
+		if sub != "" {
+			body = append(body, paint(roleMuted, truncatePlain(sub, bodyW)))
+		}
+		statusLine := paintBold(roleReady, "Ready")
+		if working || st.Activity == "working" {
+			statusLine = paintBold(roleWorking, "Working")
+		} else if st.Activity == "error" {
+			statusLine = paintBold(roleError, "Error")
+		} else if st.RunActivity.SettledAtMs > 0 && now.UnixMilli()-st.RunActivity.SettledAtMs < 3000 {
+			statusLine = paintBold(roleSuccess, "Done")
+		}
+		body = append(body, statusLine)
+		appendSection("Agent", "", roleReady, roleDim, body)
+	}
+
+	// 3. Session section (opt-in or when goal set)
+	if cfg.panelVisible("session") || st.SessionRecap.Goal != "" {
 		var body []string
 		goal := st.SessionRecap.Goal
 		if goal == "" && footer != nil && footer.SessionName != "" {
@@ -444,39 +528,31 @@ func renderSidebar(width, height int, footer *fe.Footer, st atelierState, workin
 		if goal == "" {
 			body = append(body, paint(roleDim, "Use /atelier goal <text>"))
 		} else {
-			body = append(body, paintBold(rolePrimary, truncatePlain(goal, innerW-4)))
+			body = append(body, paint(rolePrimary, truncatePlain(goal, bodyW)))
 		}
-		status := st.SessionRecap.Status
-		for _, td := range st.Todos {
-			if td.Status == "in_progress" && td.Text != "" {
-				status = td.Text
-				break
-			}
+		if st.SessionRecap.Status != "" {
+			body = append(body, paint(roleAccent, "› ")+paint(roleMuted, truncatePlain(st.SessionRecap.Status, bodyW-2)))
 		}
-		if status != "" {
-			body = append(body, paint(roleAccent, "› ")+paint(roleMuted, truncatePlain(status, innerW-6)))
-		}
-		appendPanel("Session", "", roleAccent, roleDim, body)
+		appendSection("Session", "", roleAccent, roleDim, body)
 	}
 
-	// 2. Activity panel
+	// 4. Activity section
 	if cfg.panelVisible("activity") {
 		frameR := roleDim
-		statusLine := paint(roleReady, "● Ready")
+		var body []string
 		if working || st.Activity == "working" {
 			frameR = roleWorking
-			statusLine = paintBold(roleWorking, "◆ Working")
-		} else if st.Activity == "error" {
-			frameR = roleError
-			statusLine = paintBold(roleError, "× Error")
-		} else if st.RunActivity.SettledAtMs > 0 && now.UnixMilli()-st.RunActivity.SettledAtMs < 3000 {
-			frameR = roleSuccess
-			statusLine = paint(roleSuccess, "● Done")
+			body = append(body, paint(roleWorking, "Running turn..."))
+		} else if st.RunActivity.CompletedCount > 0 || st.RunActivity.FailedCount > 0 {
+			dur := ""
+			if st.RunActivity.DurationMs > 0 {
+				dur = fmt.Sprintf(" · %s", fmtTTFT(float64(st.RunActivity.DurationMs)))
+			}
+			body = append(body, paint(roleReady, "Last run"+dur))
+		} else {
+			body = append(body, paint(roleDim, "Idle"))
 		}
-		var body []string
-		body = append(body, statusLine)
 
-		// Active + recent tools
 		toolRows := 0
 		for i, tool := range st.RunActivity.ActiveTools {
 			if i >= 3 {
@@ -486,36 +562,27 @@ func renderSidebar(width, height int, footer *fe.Footer, st atelierState, workin
 			if tool.Summary != "" {
 				label += " " + SanitizeTerminalText(tool.Summary)
 			}
-			body = append(body, paint(roleWorking, "◐ ")+paint(rolePrimary, truncatePlain(label, innerW-6)))
+			body = append(body, splitRowANSI(paint(rolePrimary, truncatePlain(label, bodyW-10)), paint(roleWorking, "running"), bodyW))
 			toolRows++
 		}
 		for i, tool := range st.RunActivity.RecentTools {
 			if toolRows >= 3 || i >= 3 {
 				break
 			}
-			mark := paint(roleSuccess, "✓ ")
+			stLabel := paint(roleReady, "done")
 			if tool.Status == "failed" {
-				mark = paint(roleError, "✗ ")
+				stLabel = paint(roleError, "failed")
 			}
 			label := SanitizeTerminalText(tool.Name)
 			if tool.Summary != "" {
 				label += " " + SanitizeTerminalText(tool.Summary)
 			}
-			body = append(body, mark+paint(roleMuted, truncatePlain(label, innerW-6)))
+			body = append(body, splitRowANSI(paint(roleMuted, truncatePlain(label, bodyW-10)), stLabel, bodyW))
 			toolRows++
 		}
-		if cfg.ReserveSidebarToolRows {
-			if toolRows == 0 {
-				body = append(body, paint(roleDim, "No tools yet"))
-				toolRows = 1
-			}
-			for toolRows < reservedToolRows {
-				body = append(body, "")
-				toolRows++
-			}
+		if st.RunActivity.CompletedCount > 0 || st.RunActivity.FailedCount > 0 {
+			body = append(body, paint(roleReady, fmt.Sprintf("tools %d done · %d failed", st.RunActivity.CompletedCount, st.RunActivity.FailedCount)))
 		}
-
-		// Response speed rows
 		if st.RunActivity.Performance != nil {
 			ttft := fmtTTFT(st.RunActivity.Performance.TTFTMs)
 			tps := "--"
@@ -526,21 +593,12 @@ func renderSidebar(width, height int, footer *fe.Footer, st atelierState, workin
 				}
 				tps = fmt.Sprintf("%s%.1f tok/s", prefix, st.RunActivity.Performance.TokensPerSecond)
 			}
-			body = append(body, splitRowANSI(paint(roleMuted, "TTFT"), paint(rolePrimary, ttft), innerW-4))
-			body = append(body, splitRowANSI(paint(roleMuted, "Speed"), paint(rolePrimary, tps), innerW-4))
-		} else if cfg.ReserveSidebarToolRows {
-			body = append(body, splitRowANSI(paint(roleMuted, "TTFT"), paint(roleDim, "--"), innerW-4))
-			body = append(body, splitRowANSI(paint(roleMuted, "Speed"), paint(roleDim, "--"), innerW-4))
+			body = append(body, splitRowANSI(paint(roleMuted, "TTFT "+ttft), paint(rolePrimary, tps), bodyW))
 		}
-
-		rightHdr := ""
-		if st.RunActivity.CompletedCount > 0 || st.RunActivity.FailedCount > 0 {
-			rightHdr = fmt.Sprintf("%d/%d", st.RunActivity.CompletedCount, st.RunActivity.CompletedCount+st.RunActivity.FailedCount)
-		}
-		appendPanel("Activity", rightHdr, roleWorking, frameR, body)
+		appendSection("Activity", "", roleWorking, frameR, body)
 	}
 
-	// 3. TODOs panel
+	// 5. TODOs section
 	if cfg.panelVisible("todos") && len(st.Todos) > 0 {
 		var body []string
 		doneCount := 0
@@ -563,13 +621,13 @@ func renderSidebar(width, height int, footer *fe.Footer, st atelierState, workin
 				mark = paint(roleSuccess, "✓ ")
 				txtRole = roleDim
 			}
-			body = append(body, mark+paint(txtRole, truncatePlain(td.Text, innerW-6)))
+			body = append(body, mark+paint(txtRole, truncatePlain(td.Text, bodyW-2)))
 			shown++
 		}
-		appendPanel("TODOs", fmt.Sprintf("%d/%d", doneCount, len(st.Todos)), roleAccent, roleDim, body)
+		appendSection("TODOs", fmt.Sprintf("%d/%d", doneCount, len(st.Todos)), roleAccent, roleDim, body)
 	}
 
-	// 4. Context panel
+	// 6. Context section (clean solid bar matching upstream preview)
 	if cfg.panelVisible("context") && footer != nil {
 		pct := 0.0
 		ctxRole := roleContext
@@ -577,7 +635,7 @@ func renderSidebar(width, height int, footer *fe.Footer, st atelierState, workin
 		pctLabel := "--"
 		if !footer.ContextUsage.Unknown && footer.ContextUsage.ContextWindow > 0 {
 			pct = footer.ContextUsage.Percent
-			pctLabel = fmt.Sprintf("%.0f%%", pct)
+			pctLabel = fmt.Sprintf("%.1f%%", pct)
 			if pct >= float64(cfg.ContextDanger) {
 				ctxRole = roleError
 				frameR = roleError
@@ -586,9 +644,9 @@ func renderSidebar(width, height int, footer *fe.Footer, st atelierState, workin
 				frameR = roleWarning
 			}
 		}
-		barW := innerW - 4
-		if barW < 4 {
-			barW = 4
+		barW := bodyW
+		if barW < 6 {
+			barW = 6
 		}
 		filled := int(math.Round((pct / 100.0) * float64(barW)))
 		if filled < 0 {
@@ -597,50 +655,65 @@ func renderSidebar(width, height int, footer *fe.Footer, st atelierState, workin
 		if filled > barW {
 			filled = barW
 		}
-		bar := paint(ctxRole, strings.Repeat("█", filled)) + paint(roleDim, strings.Repeat("░", barW-filled))
+		bar := paint(ctxRole, strings.Repeat("█", filled)) + paintTint(roleDim, strings.Repeat("█", barW-filled), 0.15)
 		detail := fmt.Sprintf("%s / %s", fmtTokens(footer.ContextUsage.Tokens), fmtTokens(footer.ContextUsage.ContextWindow))
-		appendPanel("Context", pctLabel, ctxRole, frameR, []string{
+		appendSection("Context", "", ctxRole, frameR, []string{
+			splitRowANSI(paint(ctxRole, detail), paint(ctxRole, pctLabel), bodyW),
 			bar,
-			splitRowANSI(paint(roleMuted, "Window"), paint(rolePrimary, detail), innerW-4),
+			paint(roleMuted, "auto compact"),
 		})
 	}
 
-	// 5. Workspace panel
-	if cfg.panelVisible("workspace") && st.WorkspacePulse.Status != "not-repo" {
-		frameR := roleDim
+	// 7. Usage section (2-column grid matching upstream preview: INPUT/OUTPUT, CACHE/HIT, COST/ACCESS)
+	if footer != nil {
+		colW := bodyW / 2
+		if colW < 8 {
+			colW = 8
+		}
+		totalIn := footer.UsageTotals.Input + footer.UsageTotals.CacheRead
+		hitPct := 0.0
+		if totalIn > 0 {
+			hitPct = (float64(footer.UsageTotals.CacheRead) / float64(totalIn)) * 100.0
+		}
+		dec := cfg.CurrencyDecimals
+		if dec < 0 || dec > 6 {
+			dec = 3
+		}
+		access := "api"
+		if footer.UsingSubscription {
+			access = "subscription"
+		}
+		pair := func(l, r string) string {
+			return padRightANSI(l, colW) + r
+		}
+		appendSection("Usage", "", roleAccent, roleDim, []string{
+			pair(paint(roleMuted, "INPUT"), paint(roleMuted, "OUTPUT")),
+			pair(paint(roleInput, fmtTokens(footer.UsageTotals.Input)), paint(roleOutput, fmtTokens(footer.UsageTotals.Output))),
+			pair(paint(roleMuted, "CACHE"), paint(roleMuted, "HIT")),
+			pair(paint(roleCache, fmtTokens(footer.UsageTotals.CacheRead)), paint(roleCache, fmt.Sprintf("%.1f%%", hitPct))),
+			pair(paint(roleMuted, "COST"), paint(roleMuted, "ACCESS")),
+			pair(paint(roleCost, fmt.Sprintf("$%.*f", dec, footer.UsageTotals.Cost)), paint(roleReady, access)),
+		})
+	}
+
+	// 8. Tools section
+	if len(st.ActiveToolNames) > 0 || st.AvailableTools > 0 {
 		var body []string
-		if st.WorkspacePulse.Branch != "" {
-			body = append(body, splitRowANSI(paint(roleMuted, "Branch"), paint(rolePrimary, truncatePlain(st.WorkspacePulse.Branch, innerW-14)), innerW-4))
+		avail := st.AvailableTools
+		if avail < len(st.ActiveToolNames) {
+			avail = len(st.ActiveToolNames)
 		}
-		switch st.WorkspacePulse.Status {
-		case "conflict":
-			frameR = roleError
-			body = append(body, paintBold(roleError, fmt.Sprintf("%d merge conflict(s)", st.WorkspacePulse.Conflicts)))
-		case "changed":
-			for i, f := range st.WorkspacePulse.Files {
-				if i >= 5 {
-					body = append(body, paint(roleDim, fmt.Sprintf("+%d more files", len(st.WorkspacePulse.Files)-5)))
-					break
-				}
-				stat := ""
-				switch f.Status {
-				case "conflict":
-					stat = paint(roleError, "!")
-				case "new":
-					stat = paint(roleSuccess, "new")
-				case "binary":
-					stat = paint(roleMuted, "bin")
-				default:
-					stat = paint(roleSuccess, fmt.Sprintf("+%d", f.Added)) + " " + paint(roleError, fmt.Sprintf("-%d", f.Removed))
-				}
-				body = append(body, splitRowANSI(paint(rolePrimary, truncatePlain(f.Path, innerW-14)), stat, innerW-4))
+		body = append(body, paint(rolePrimary, fmt.Sprintf("%d / %d active", len(st.ActiveToolNames), avail)))
+		colW := bodyW / 2
+		for i := 0; i < len(st.ActiveToolNames); i += 2 {
+			left := paint(rolePrimary, truncatePlain(st.ActiveToolNames[i], colW-1))
+			right := ""
+			if i+1 < len(st.ActiveToolNames) {
+				right = paint(rolePrimary, truncatePlain(st.ActiveToolNames[i+1], colW-1))
 			}
-		case "clean":
-			body = append(body, paint(roleDim, "Working tree clean"))
-		default:
-			body = append(body, paint(roleDim, "Inspecting workspace..."))
+			body = append(body, padRightANSI(left, colW)+right)
 		}
-		appendPanel("Workspace", "", roleAccent, frameR, body)
+		appendSection("Tools", "", roleAccent, roleDim, body)
 	}
 
 	// Anchor top or bottom
@@ -655,13 +728,13 @@ func renderSidebar(width, height int, footer *fe.Footer, st atelierState, workin
 	}
 
 	out := make([]string, height)
-	divider := paint(roleDim, "│") + " "
+	divider := paintTint(roleDim, "│", 0.3) + " "
 	for i := range height {
 		content := ""
 		if i < len(rows) {
 			content = rows[i]
 		}
-		out[i] = divider + padRightANSI(content, innerW)
+		out[i] = divider + padRightANSI(content, innerW) + " "
 	}
 	return out
 }
