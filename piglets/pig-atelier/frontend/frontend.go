@@ -131,6 +131,8 @@ type session struct {
 	scrollOffset    int
 	maxScroll       int
 	detailsExpanded bool
+	draggingDivider bool
+	sidebarOverride int
 
 	mainNodes []treeNode
 	dockNodes []treeNode
@@ -204,7 +206,77 @@ func (s *session) HandleInput(data string) bool {
 		return true
 	}
 
-	// Transcript scrolling: PgUp / PgDn / Shift+Up / Shift+Down / SGR & X10 mouse wheel.
+	// SGR mouse events: divider drag-to-resize, clicking \A on status rail, and wheel scroll.
+	if ev, ok := parseSgrMouseEvent(data); ok {
+		if ev.wheelDelta != 0 {
+			s.mu.Lock()
+			next := s.scrollOffset + ev.wheelDelta
+			if next < 0 {
+				next = 0
+			}
+			if next > s.maxScroll {
+				next = s.maxScroll
+			}
+			if next != s.scrollOffset {
+				s.scrollOffset = next
+				_ = s.paintLocked()
+			}
+			s.mu.Unlock()
+			return true
+		}
+		if ev.button == 0 {
+			s.mu.Lock()
+			cols, rows := s.cols, s.rows
+			sideW, _ := s.effectiveSidebarWidthLocked(cols)
+			dividerX := cols - sideW + 1
+			if ev.release {
+				wasDragging := s.draggingDivider
+				finalW := s.sidebarOverride
+				s.draggingDivider = false
+				s.mu.Unlock()
+				if wasDragging && finalW >= minSidebarCols && s.env.Send != nil {
+					s.env.Send(fmt.Sprintf("/atelier sidebar width %d", finalW))
+				}
+				return wasDragging
+			}
+			if !ev.motion {
+				if ev.y == rows && ev.x >= cols-4 && sendable && s.env.Send != nil {
+					s.mu.Unlock()
+					s.env.Send("/atelier")
+					return true
+				}
+				if sideW > 0 && ev.y < rows && absInt(ev.x-dividerX) <= 1 {
+					s.draggingDivider = true
+					s.sidebarOverride = sideW
+					s.prevLines = nil
+					_ = s.paintLocked()
+					s.mu.Unlock()
+					return true
+				}
+			} else if s.draggingDivider {
+				newW := cols - ev.x + 1
+				if newW < minSidebarCols {
+					newW = minSidebarCols
+				}
+				if newW > maxSidebarCols {
+					newW = maxSidebarCols
+				}
+				if maxAvail := cols - minMainCols; newW > maxAvail && maxAvail >= minSidebarCols {
+					newW = maxAvail
+				}
+				if newW != s.sidebarOverride {
+					s.sidebarOverride = newW
+					s.prevLines = nil
+					_ = s.paintLocked()
+				}
+				s.mu.Unlock()
+				return true
+			}
+			s.mu.Unlock()
+		}
+	}
+
+	// Transcript scrolling: PgUp / PgDn / Shift+Up / Shift+Down / X10 mouse wheel.
 	delta := 0
 	switch data {
 	case "\x1b[5~", "\x1b[1;2A": // PgUp, Shift+Up
@@ -237,6 +309,64 @@ func (s *session) HandleInput(data string) bool {
 		return true
 	}
 	return false
+}
+
+type sgrMouseEvent struct {
+	button     int
+	x, y       int
+	motion     bool
+	release    bool
+	wheelDelta int
+}
+
+func parseSgrMouseEvent(data string) (sgrMouseEvent, bool) {
+	if !strings.HasPrefix(data, "\x1b[<") || len(data) < 7 {
+		return sgrMouseEvent{}, false
+	}
+	last := data[len(data)-1]
+	if last != 'M' && last != 'm' {
+		return sgrMouseEvent{}, false
+	}
+	parts := strings.Split(data[3:len(data)-1], ";")
+	if len(parts) != 3 {
+		return sgrMouseEvent{}, false
+	}
+	cb, err1 := strconv.Atoi(parts[0])
+	x, err2 := strconv.Atoi(parts[1])
+	y, err3 := strconv.Atoi(parts[2])
+	if err1 != nil || err2 != nil || err3 != nil {
+		return sgrMouseEvent{}, false
+	}
+	ev := sgrMouseEvent{
+		button:  cb & 3,
+		x:       x,
+		y:       y,
+		motion:  (cb & 32) != 0,
+		release: last == 'm',
+	}
+	if (cb & 64) != 0 {
+		if (cb & 1) == 0 {
+			ev.wheelDelta = 3
+		} else {
+			ev.wheelDelta = -3
+		}
+	}
+	return ev, true
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func (s *session) effectiveSidebarWidthLocked(totalCols int) (int, bool) {
+	st := s.state
+	if s.sidebarOverride >= minSidebarCols {
+		st.Config.SidebarWidth = s.sidebarOverride
+	}
+	return effectiveSidebarWidth(totalCols, st, s.autoCollapsed)
 }
 
 func parseMouseWheelDelta(data string) (int, bool) {
@@ -334,6 +464,13 @@ func (s *session) Apply(frame fe.Frame) error {
 	if s.closed {
 		return nil
 	}
+	if s.watchSizes {
+		if c, r, ok := queryTerminalSize(s.ttyFD); ok && (c != s.cols || r != s.rows) {
+			s.cols = c
+			s.rows = r
+			s.prevLines = nil
+		}
+	}
 	for _, op := range frame.Ops {
 		if op.Region == fe.RegionMain && op.Kind == fe.Insert {
 			if md, ok := op.Node.(fe.MarkdownText); ok && md.Role == fe.RoleUser {
@@ -343,7 +480,11 @@ func (s *session) Apply(frame fe.Frame) error {
 		s.applyOpLocked(op)
 	}
 	if footer := s.findFooterLocked(); footer != nil {
+		prevW := s.state.Config.SidebarWidth
 		s.state, s.otherStatuses = extractAtelierState(footer.ExtensionStatuses, s.state)
+		if !s.draggingDivider && s.state.Config.SidebarWidth != prevW {
+			s.sidebarOverride = 0
+		}
 	}
 	if s.suspended {
 		return nil
@@ -426,13 +567,13 @@ func (s *session) hasWorkingLocked() (fe.Working, bool) {
 
 func (s *session) enterAltScreenLocked() {
 	if s.env.Out != nil {
-		_, _ = io.WriteString(s.env.Out, "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?25l\x1b[2J\x1b[H")
+		_, _ = io.WriteString(s.env.Out, "\x1b[?1049h\x1b[?1002h\x1b[?1006h\x1b[?25l\x1b[2J\x1b[H")
 	}
 }
 
 func (s *session) leaveAltScreenLocked() {
 	if s.env.Out != nil {
-		_, _ = io.WriteString(s.env.Out, "\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l")
+		_, _ = io.WriteString(s.env.Out, "\x1b[?1006l\x1b[?1002l\x1b[?25h\x1b[?1049l")
 	}
 }
 
@@ -456,7 +597,7 @@ func (s *session) renderScreenLocked() []string {
 	footer := s.findFooterLocked()
 	workingNode, isWorking := s.hasWorkingLocked()
 
-	sideW, nextAuto := effectiveSidebarWidth(cols, s.state, s.autoCollapsed)
+	sideW, nextAuto := s.effectiveSidebarWidthLocked(cols)
 	s.autoCollapsed = nextAuto
 	mainW := cols - sideW
 

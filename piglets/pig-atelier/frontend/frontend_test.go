@@ -276,3 +276,39 @@ func TestTranscriptScrollingJumpIndicatorAndCtrlE(t *testing.T) {
 		t.Fatalf("expected expanded tool output after Ctrl+E, got:\n%s", expanded)
 	}
 }
+
+func TestMouseDividerDragAndStatusRailClick(t *testing.T) {
+	var sent []string
+	s, _ := openTestSession(t, 140, 30, func(cmd string) {
+		sent = append(sent, cmd)
+	})
+	_ = s.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "ed", Index: 0, Node: fe.Editor{Sendable: true}},
+		},
+	})
+	// Click `\A` at right edge of row 30 (x=139, y=30) -> sends /atelier.
+	if !s.HandleInput("\x1b[<0;139;30M") {
+		t.Fatal("expected click on \\A to be handled")
+	}
+	if len(sent) != 1 || sent[0] != "/atelier" {
+		t.Fatalf("expected /atelier on \\A click, got %v", sent)
+	}
+
+	// Grab divider at col 140 - 44 + 1 = 97, drag left to col 85 (width = 56), release.
+	if !s.HandleInput("\x1b[<0;97;10M") {
+		t.Fatal("expected divider press to start drag")
+	}
+	if !s.HandleInput("\x1b[<32;85;10M") {
+		t.Fatal("expected divider motion to resize")
+	}
+	if s.sidebarOverride != 56 {
+		t.Fatalf("expected sidebarOverride=56, got %d", s.sidebarOverride)
+	}
+	if !s.HandleInput("\x1b[<0;85;10m") {
+		t.Fatal("expected divider release to commit width")
+	}
+	if len(sent) != 2 || sent[1] != "/atelier sidebar width 56" {
+		t.Fatalf("expected /atelier sidebar width 56, got %v", sent)
+	}
+}
