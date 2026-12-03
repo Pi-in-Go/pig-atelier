@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/MichaelKinsy/PiG/extensions/sdk"
 )
 
 func TestDefaultConfigMatchesUpstream6ebcd02(t *testing.T) {
@@ -301,5 +303,37 @@ func TestSettingsWorkspaceDoesNotWipeMalformedConfigAndHandlesSidebarToggle(t *t
 	// SaveUserConfigPatch must return an error on malformed JSON instead of wiping.
 	if err := SaveUserConfigPatch(cfgPath, map[string]any{"nerdFont": true}); err == nil {
 		t.Fatal("expected SaveUserConfigPatch to fail on malformed JSON")
+	}
+}
+
+func TestCompact60x18OverlaysKeepBordersAndResetFeedbackChecksDirty(t *testing.T) {
+	rt := NewRuntime(filepath.Join(t.TempDir(), ConfigFileName), time.Now, nil, nil)
+
+	// Settings workspace at 60x18 must stay <= 18 rows and preserve both ╭─ and ╰─ borders.
+	ws := NewSettingsWorkspaceOverlay(rt, nil, "sidebar")
+	ws.SetHeightProvider(func() int { return 18 })
+	wsLines := ws.Render(60)
+	if len(wsLines) > 18 {
+		t.Fatalf("expected SettingsWorkspaceOverlay <= 18 rows at 60x18, got %d", len(wsLines))
+	}
+	if !strings.Contains(wsLines[0], "╭") || !strings.Contains(wsLines[len(wsLines)-1], "╰") {
+		t.Fatalf("expected SettingsWorkspaceOverlay top and bottom borders preserved:\nfirst=%q\nlast=%q", wsLines[0], wsLines[len(wsLines)-1])
+	}
+
+	// Pressing 'd' when panels are already at defaults must NOT say "press s to save".
+	_, _ = ws.HandleInput("d")
+	if ws.feedback == nil || strings.Contains(ws.feedback.message, "press s to save") || !strings.Contains(ws.feedback.message, "already at defaults") {
+		t.Fatalf("unexpected reset feedback when already at defaults: %+v", ws.feedback)
+	}
+
+	// Control Center clamped at 60x18 must stay <= 18 rows and preserve both ╭─ and ╰─ borders.
+	cc := NewControlCenterOverlay(rt, sdk.Context{})
+	cc.SetHeightProvider(func() int { return 18 })
+	ccLines := cc.Render(60)
+	if len(ccLines) == 0 || len(ccLines) > 18 {
+		t.Fatalf("expected ControlCenterOverlay 1..18 rows at 60x18, got %d", len(ccLines))
+	}
+	if !strings.Contains(ccLines[0], "╭") || !strings.Contains(ccLines[len(ccLines)-1], "╰") {
+		t.Fatalf("expected ControlCenterOverlay borders intact:\nfirst=%q\nlast=%q", ccLines[0], ccLines[len(ccLines)-1])
 	}
 }

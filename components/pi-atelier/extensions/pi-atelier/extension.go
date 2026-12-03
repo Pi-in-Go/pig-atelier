@@ -1461,6 +1461,7 @@ func (r *Runtime) openSettingsMenu(ctx sdk.Context, page string) error {
 	if h := ctx.Height(); h > 0 {
 		ws.SetViewportHeight(h)
 	}
+	ws.SetHeightProvider(ctx.Height)
 	_, err := ctx.Custom(ws, sdk.RemoteOverlayOptions{
 		Overlay: true,
 		OverlayOptions: &sdk.OverlayOptions{

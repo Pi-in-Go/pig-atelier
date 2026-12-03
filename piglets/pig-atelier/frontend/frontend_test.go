@@ -537,3 +537,71 @@ func TestSubagentsSidebarPanelRendersCostSparklineAndRuns(t *testing.T) {
 		t.Fatalf("expected Subagents sidebar panel with scout and $0.042, got:\n%s", screen)
 	}
 }
+
+func TestOverlayPreservedOnSIGWINCHEmptyUpdateAndClampedAt60x18(t *testing.T) {
+	s, _ := openTestSession(t, 160, 45, nil)
+	ovLines := make([]string, 0, 26)
+	ovLines = append(ovLines, "╭─ Atelier Control Center ──────────────────╮")
+	for i := range 24 {
+		ovLines = append(ovLines, fmt.Sprintf("│ Row %02d                                    │", i))
+	}
+	ovLines = append(ovLines, "╰───────────────────────────────────────────╯")
+	_ = s.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Insert, Region: fe.RegionOverlay, ID: "overlay.1", Index: 0, Node: fe.Overlay{
+				Lines:  ovLines,
+				Anchor: "center",
+			}},
+		},
+	})
+
+	// Simulate SIGWINCH shrink to 60x18 where host emits an empty-lines update before
+	// the remote component sends its re-rendered frame.
+	s.mu.Lock()
+	s.cols = 60
+	s.rows = 18
+	s.prevLines = nil
+	s.mu.Unlock()
+	_ = s.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Update, Region: fe.RegionOverlay, ID: "overlay.1", Node: fe.Overlay{
+				Lines:  nil,
+				Anchor: "center",
+			}},
+		},
+	})
+
+	screen := s.RenderScreen()
+	if len(screen) != 18 {
+		t.Fatalf("expected 18 rows at 60x18, got %d", len(screen))
+	}
+	plain := SanitizeTerminalText(strings.Join(screen, "\n"))
+	if !strings.Contains(plain, "Atelier Control Center") {
+		t.Fatalf("overlay vanished on SIGWINCH empty-lines update:\n%s", plain)
+	}
+	if !strings.Contains(plain, "╭─") || !strings.Contains(plain, "╰─") {
+		t.Fatalf("expected both top and bottom borders preserved at 60x18:\n%s", plain)
+	}
+}
+
+func TestMatchesShortcutCtrlShiftRVariants(t *testing.T) {
+	for _, seq := range []string{
+		"\x1b[114;6u",
+		"\x1b[82;6u",
+		"\x1b[27;6;82~",
+		"\x1b[27;6;114~",
+		"\x1b[82;6;114u",
+		"\x1b[114;6;82u",
+		"\x1b[114:82;6u",
+		"\x1b[114:82;6:1u",
+		"\x1b[114:82;70u", // CapsLock (64) + Shift(1) + Ctrl(4) + 1 = 70
+	} {
+		if !matchesShortcut(seq, "ctrl+shift+r") {
+			t.Errorf("expected matchesShortcut(%q, \"ctrl+shift+r\") == true", seq)
+		}
+	}
+	// Key release (:3) must not match.
+	if matchesShortcut("\x1b[114:82;6:3u", "ctrl+shift+r") {
+		t.Error("expected key release event not to match ctrl+shift+r")
+	}
+}

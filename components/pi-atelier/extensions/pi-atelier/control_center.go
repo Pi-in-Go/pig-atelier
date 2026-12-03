@@ -38,12 +38,13 @@ type controlCenterRow struct {
 // (Settings quick entries, Controls for Sidebar & Active Tools, and Status & Usage
 // summary), including an inline searchable per-tool toggle sub-view.
 type ControlCenterOverlay struct {
-	rt         *Runtime
-	ctx        sdk.Context
-	view       controlCenterView
-	row        int
-	statusLine string
-	invalidate func()
+	rt             *Runtime
+	ctx            sdk.Context
+	view           controlCenterView
+	row            int
+	statusLine     string
+	invalidate     func()
+	heightProvider func() int
 
 	// Tools sub-view state
 	allTools   []string
@@ -204,6 +205,22 @@ func (c *ControlCenterOverlay) Render(width int) []string {
 	return c.renderMainView(width)
 }
 
+func (c *ControlCenterOverlay) SetHeightProvider(fn func() int) {
+	c.heightProvider = fn
+}
+
+func (c *ControlCenterOverlay) viewportRows() int {
+	if c.heightProvider != nil {
+		if h := c.heightProvider(); h > 0 {
+			return h
+		}
+	}
+	if h := c.ctx.Height(); h > 0 {
+		return h
+	}
+	return 0
+}
+
 func (c *ControlCenterOverlay) renderMainView(width int) []string {
 	innerW := width - 2
 	st := newWSStyle(os.Getenv("NO_COLOR") == "")
@@ -212,11 +229,11 @@ func (c *ControlCenterOverlay) renderMainView(width int) []string {
 	selVal := func(s string) string { return st.wrap("1;38;2;116;224;208", s) }
 	okStyle := func(s string) string { return st.wrap("38;2;74;222;128", s) }
 
-	var out []string
 	title := " ◆ Atelier Control Center "
 	titleW := visWidth(title)
 	rem := max(0, innerW-1-titleW)
-	out = append(out, truncateVis(st.border("╭─")+st.accentBold(title)+st.border(strings.Repeat("─", rem)+"╮"), width, ""))
+	topBorder := truncateVis(st.border("╭─")+st.accentBold(title)+st.border(strings.Repeat("─", rem)+"╮"), width, "")
+	bottomBorder := st.border("╰" + strings.Repeat("─", innerW) + "╯")
 
 	rows := c.mainRows()
 	if c.row < 0 {
@@ -226,17 +243,20 @@ func (c *ControlCenterOverlay) renderMainView(width int) []string {
 		c.row = len(rows) - 1
 	}
 
+	var body []string
+	focusedLine := 0
 	var activeDetail string
 	for i, r := range rows {
 		if r.section != "" {
 			if i > 0 {
-				out = append(out, st.border("│")+strings.Repeat(" ", innerW)+st.border("│"))
+				body = append(body, st.border("│")+strings.Repeat(" ", innerW)+st.border("│"))
 			}
-			out = append(out, st.border("│")+fitVis(" "+secStyle(r.section), innerW)+st.border("│"))
+			body = append(body, st.border("│")+fitVis(" "+secStyle(r.section), innerW)+st.border("│"))
 		}
 		isSel := i == c.row
 		if isSel {
 			activeDetail = r.detail
+			focusedLine = len(body)
 		}
 		nameCol := fmt.Sprintf("%-20s", r.label)
 		var line string
@@ -245,32 +265,70 @@ func (c *ControlCenterOverlay) renderMainView(width int) []string {
 		} else {
 			line = "   " + st.primary(nameCol) + "  " + st.muted(r.value)
 		}
-		out = append(out, st.border("│")+fitVis(line, innerW)+st.border("│"))
+		body = append(body, st.border("│")+fitVis(line, innerW)+st.border("│"))
 	}
 
 	// Status & Usage summary section
 	snap := c.rt.Snapshot()
-	out = append(out, st.border("├"+strings.Repeat("─", innerW)+"┤"))
-	out = append(out, st.border("│")+fitVis(" "+secStyle("STATUS & USAGE"), innerW)+st.border("│"))
-
+	var summary []string
+	summary = append(summary, st.border("├"+strings.Repeat("─", innerW)+"┤"))
+	summary = append(summary, st.border("│")+fitVis(" "+secStyle("STATUS & USAGE"), innerW)+st.border("│"))
 	turnInfo := fmt.Sprintf("Turn: %d · Tools: %d done", snap.RunActivity.TurnNumber, snap.RunActivity.CompletedCount)
 	if snap.RunActivity.FailedCount > 0 {
 		turnInfo += fmt.Sprintf(", %d failed", snap.RunActivity.FailedCount)
 	}
-	out = append(out, st.border("│")+fitVis("   "+st.primary(turnInfo), innerW)+st.border("│"))
-
+	summary = append(summary, st.border("│")+fitVis("   "+st.primary(turnInfo), innerW)+st.border("│"))
 	pulseText := formatPulseSummary(snap.WorkspacePulse)
-	out = append(out, st.border("│")+fitVis("   "+st.muted(pulseText), innerW)+st.border("│"))
+	summary = append(summary, st.border("│")+fitVis("   "+st.muted(pulseText), innerW)+st.border("│"))
 
-	out = append(out, st.border("├"+strings.Repeat("─", innerW)+"┤"))
+	var footer []string
+	footer = append(footer, st.border("├"+strings.Repeat("─", innerW)+"┤"))
 	if c.statusLine != "" {
-		out = append(out, st.border("│")+fitVis(" "+okStyle("✓ "+c.statusLine), innerW)+st.border("│"))
+		footer = append(footer, st.border("│")+fitVis(" "+okStyle("✓ "+c.statusLine), innerW)+st.border("│"))
 	} else {
-		out = append(out, st.border("│")+fitVis(" "+st.muted(TruncateRunes(activeDetail, max(1, innerW-2))), innerW)+st.border("│"))
+		footer = append(footer, st.border("│")+fitVis(" "+st.muted(TruncateRunes(activeDetail, max(1, innerW-2))), innerW)+st.border("│"))
 	}
 	help := " ↑/↓ navigate · Enter open/toggle · m/←/→ sidebar mode · Esc close"
-	out = append(out, st.border("│")+fitVis(st.dim(TruncateRunes(help, max(1, innerW-1))), innerW)+st.border("│"))
-	out = append(out, st.border("╰"+strings.Repeat("─", innerW)+"╯"))
+	footer = append(footer, st.border("│")+fitVis(st.dim(TruncateRunes(help, max(1, innerW-1))), innerW)+st.border("│"))
+
+	// Dynamically clamp total height to viewport rows so both ╭─ and ╰─ borders
+	// stay visible even on compact viewports like 60x18.
+	maxH := c.viewportRows()
+	if maxH > 0 {
+		if maxH < 4 {
+			maxH = 4
+		}
+		avail := maxH - 2 // reserve top + bottom border
+		// Drop summary first if everything doesn't fit.
+		if len(body)+len(summary)+len(footer) > avail {
+			summary = nil
+		}
+		// Compact footer to help-only if body + footer still overflow.
+		if len(body)+len(footer) > avail && len(footer) > 1 {
+			footer = footer[len(footer)-1:]
+		}
+		if len(footer) > avail {
+			footer = nil
+		}
+		bodyBudget := avail - len(summary) - len(footer)
+		if bodyBudget < 0 {
+			bodyBudget = 0
+		}
+		if len(body) > bodyBudget {
+			start := max(0, focusedLine-bodyBudget/2)
+			if start+bodyBudget > len(body) {
+				start = len(body) - bodyBudget
+			}
+			body = body[start : start+bodyBudget]
+		}
+	}
+
+	out := make([]string, 0, 2+len(body)+len(summary)+len(footer))
+	out = append(out, topBorder)
+	out = append(out, body...)
+	out = append(out, summary...)
+	out = append(out, footer...)
+	out = append(out, bottomBorder)
 	return out
 }
 
@@ -302,7 +360,11 @@ func (c *ControlCenterOverlay) renderToolsView(width int) []string {
 		c.toolRow = len(filtered) - 1
 	}
 
-	const maxVisible = 12
+	maxVisible := 12
+	if vh := c.viewportRows(); vh > 0 {
+		// Top border + search + divider + divider + status + help + bottom border = 7 chrome rows.
+		maxVisible = max(1, min(12, vh-7))
+	}
 	if c.toolRow < c.toolScroll {
 		c.toolScroll = c.toolRow
 	}
@@ -315,7 +377,8 @@ func (c *ControlCenterOverlay) renderToolsView(width int) []string {
 
 	if len(filtered) == 0 {
 		out = append(out, st.border("│")+fitVis("   "+st.muted("No matching tools"), innerW)+st.border("│"))
-		for range 5 {
+		padEmpty := min(5, max(0, maxVisible-1))
+		for range padEmpty {
 			out = append(out, st.border("│")+strings.Repeat(" ", innerW)+st.border("│"))
 		}
 	} else {
@@ -336,7 +399,8 @@ func (c *ControlCenterOverlay) renderToolsView(width int) []string {
 			}
 			out = append(out, st.border("│")+fitVis(line, innerW)+st.border("│"))
 		}
-		for i := end - c.toolScroll; i < 6; i++ {
+		minListRows := min(6, maxVisible)
+		for i := end - c.toolScroll; i < minListRows; i++ {
 			out = append(out, st.border("│")+strings.Repeat(" ", innerW)+st.border("│"))
 		}
 	}

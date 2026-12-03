@@ -224,6 +224,7 @@ type SettingsWorkspaceOverlay struct {
 
 	feedback       *wsFeedback
 	viewportHeight int
+	heightProvider func() int
 	invalidate     func()
 }
 
@@ -250,6 +251,19 @@ func (w *SettingsWorkspaceOverlay) SetInvalidate(fn func()) {
 
 func (w *SettingsWorkspaceOverlay) SetViewportHeight(rows int) {
 	w.viewportHeight = rows
+}
+
+func (w *SettingsWorkspaceOverlay) SetHeightProvider(fn func() int) {
+	w.heightProvider = fn
+}
+
+func (w *SettingsWorkspaceOverlay) currentViewportHeight() int {
+	if w.heightProvider != nil {
+		if h := w.heightProvider(); h > 0 {
+			return h
+		}
+	}
+	return w.viewportHeight
 }
 
 func (w *SettingsWorkspaceOverlay) isDirty() bool {
@@ -907,7 +921,11 @@ func (w *SettingsWorkspaceOverlay) resetSidebarPanels() {
 	w.pushUndo()
 	w.draftCfg.SidebarPanelLayout = DefaultSidebarPanelLayout()
 	w.recomputeDirty()
-	w.setFeedback("Panels reset to defaults; press s to save", "info")
+	if w.isDirty() {
+		w.setFeedback("Panels reset to defaults; press s to save", "info")
+	} else {
+		w.setFeedback("Panels already at defaults", "info")
+	}
 	w.clampFocus(tabSidebar)
 	w.applyDraftToRuntime()
 }
@@ -1092,17 +1110,18 @@ func (w *SettingsWorkspaceOverlay) Render(width int) []string {
 	}
 
 	// Determine target viewport height and virtualize central rows.
+	vh := w.currentViewportHeight()
 	maxHeight := wsDefaultMaxHeight
-	if w.viewportHeight > 0 {
-		maxHeight = min(wsDefaultMaxHeight, w.viewportHeight-2)
+	if vh > 0 {
+		maxHeight = min(wsDefaultMaxHeight, vh)
 	}
-	if maxHeight < wsMinHeight {
+	if maxHeight < wsMinHeight && (vh <= 0 || vh >= wsMinHeight) {
 		maxHeight = wsMinHeight
 	}
-	if w.viewportHeight > 0 && maxHeight > w.viewportHeight {
-		maxHeight = max(6, w.viewportHeight)
+	if vh > 0 && maxHeight > vh {
+		maxHeight = max(6, vh)
 	}
-	interiorRows := maxHeight - 2
+	interiorRows := max(4, maxHeight-2)
 	fixedHead := append([]wsLayoutLine{}, note...)
 	fixedHead = append(fixedHead, preview...)
 
@@ -1127,12 +1146,16 @@ func (w *SettingsWorkspaceOverlay) Render(width int) []string {
 	pane = append(pane, fixedHead...)
 	pane = append(pane, virtLines...)
 
-	// Ensure stable minimum body height so switching tabs doesn't collapse the modal.
-	minPaneRows := max(len(list), 6)
+	// Ensure stable minimum body height so switching tabs doesn't collapse the modal,
+	// while never overflowing interiorRows (keeping top & bottom borders on-screen).
+	maxPaneRows := max(1, interiorRows-len(tabs)-len(bottom))
+	minPaneRows := min(maxPaneRows, max(len(list), 6))
 	for len(pane) < minPaneRows {
 		pane = append(pane, wsLayoutLine{line: ""})
 	}
-
+	if len(pane) > maxPaneRows {
+		pane = pane[:maxPaneRows]
+	}
 	var body []wsLayoutLine
 	body = append(body, tabs...)
 	if wide {

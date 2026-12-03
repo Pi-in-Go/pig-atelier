@@ -56,17 +56,18 @@ func (f *atelierFrontend) Open(env fe.Env) (fe.Session, error) {
 		rows = 24
 	}
 	s := &session{
-		env:        env,
-		cols:       cols,
-		rows:       rows,
-		ttyFD:      ttyFD,
-		state:      defaultAtelierState(),
-		mainNodes:  make([]treeNode, 0, 16),
-		dockNodes:  make([]treeNode, 0, 6),
-		overlays:   make([]treeNode, 0, 2),
-		now:        time.Now,
-		watchSizes: hasTTY,
-		animStop:   make(chan struct{}),
+		env:          env,
+		cols:         cols,
+		rows:         rows,
+		ttyFD:        ttyFD,
+		state:        defaultAtelierState(),
+		mainNodes:    make([]treeNode, 0, 16),
+		dockNodes:    make([]treeNode, 0, 6),
+		overlays:     make([]treeNode, 0, 2),
+		overlayCache: make(map[string]fe.Overlay),
+		now:          time.Now,
+		watchSizes:   hasTTY,
+		animStop:     make(chan struct{}),
 	}
 	s.enterAltScreenLocked()
 	if s.watchSizes {
@@ -140,6 +141,7 @@ type session struct {
 	mainNodes         []treeNode
 	dockNodes         []treeNode
 	overlays          []treeNode
+	overlayCache      map[string]fe.Overlay
 	prevLines         []string
 }
 
@@ -611,15 +613,20 @@ func matchesShortcut(data, spec string) bool {
 		}
 		if mod > 1 {
 			// Standard CSI-u forms: ESC [ <lower>;<mod>u, ESC [ <upper>;<mod>u,
-			// and modifyOtherKeys form: ESC [ 27;<mod>;<codepoint>~
+			// Kitty shifted/base-layout/event-type forms, and xterm modifyOtherKeys:
+			// ESC [ 27;<mod>;<codepoint>~
 			if data == fmt.Sprintf("\x1b[%d;%du", ch, mod) ||
 				data == fmt.Sprintf("\x1b[%d;%du", upper, mod) ||
 				data == fmt.Sprintf("\x1b[27;%d;%d~", mod, ch) ||
 				data == fmt.Sprintf("\x1b[27;%d;%d~", mod, upper) {
 				return true
 			}
-			// Kitty shifted-key reporting: ESC [ <lower>:<upper>;<mod>u
-			if shift && data == fmt.Sprintf("\x1b[%d:%d;%du", ch, upper, mod) {
+			if shift && (data == fmt.Sprintf("\x1b[%d:%d;%du", ch, upper, mod) ||
+				data == fmt.Sprintf("\x1b[%d;%d;%du", upper, mod, ch) ||
+				data == fmt.Sprintf("\x1b[%d;%d;%du", ch, mod, upper)) {
+				return true
+			}
+			if matchesKittyLetterCSIu(data, ch, upper, mod) {
 				return true
 			}
 		}
@@ -637,6 +644,44 @@ func matchesShortcut(data, spec string) bool {
 			if shift && len(data) == 2 && data[0] == 0x1b && data[1] == upper {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// matchesKittyLetterCSIu matches Kitty CSI-u sequences with optional shifted/base
+// codepoints and event-type sub-parameters (e.g. \x1b[114:82;6:1u, \x1b[82::114;6u,
+// or modifier bits with CapsLock/NumLock 64/128 masked out).
+func matchesKittyLetterCSIu(data string, lower, upper byte, wantMod int) bool {
+	if !strings.HasPrefix(data, "\x1b[") || !strings.HasSuffix(data, "u") {
+		return false
+	}
+	body := data[2 : len(data)-1]
+	parts := strings.Split(body, ";")
+	if len(parts) < 2 || len(parts) > 3 {
+		return false
+	}
+	// Parse modifier (strip optional :eventType, ignore release :3, mask CapsLock/NumLock).
+	modParts := strings.Split(parts[1], ":")
+	if len(modParts) >= 2 && modParts[1] == "3" {
+		return false
+	}
+	modVal, err := strconv.Atoi(modParts[0])
+	if err != nil || modVal < 1 {
+		return false
+	}
+	effectiveMod := ((modVal - 1) &^ (64 | 128)) + 1
+	if effectiveMod != wantMod {
+		return false
+	}
+	// Check codepoint field (may be codepoint[:shifted[:base]]).
+	for _, cpStr := range strings.Split(parts[0], ":") {
+		if cpStr == "" {
+			continue
+		}
+		cp, err := strconv.Atoi(cpStr)
+		if err == nil && (cp == int(lower) || cp == int(upper)) {
+			return true
 		}
 	}
 	return false
@@ -879,6 +924,25 @@ func (s *session) applyOpLocked(op fe.Op) {
 		return
 	}
 	nodes := *list
+	if op.Region == fe.RegionOverlay {
+		switch op.Kind {
+		case fe.Insert, fe.Update:
+			if ov, ok := op.Node.(fe.Overlay); ok {
+				if len(ov.Lines) > 0 {
+					s.overlayCache[op.ID] = ov
+				} else if cached, has := s.overlayCache[op.ID]; has {
+					// During SIGWINCH before the remote overlay pushes resized lines,
+					// PiG's customOverlay.Render returns nil because c.width != width.
+					// Retain the last non-empty overlay lines so the overlay never
+					// vanishes on resize until the updated frame arrives.
+					ov.Lines = cached.Lines
+					op.Node = ov
+				}
+			}
+		case fe.Remove:
+			delete(s.overlayCache, op.ID)
+		}
+	}
 	switch op.Kind {
 	case fe.Insert:
 		idx := op.Index
@@ -1509,14 +1573,23 @@ func (s *session) compositeOverlayLocked(screen []string, cols, rows int) {
 			}
 			continue
 		}
-		ovH := len(ov.Lines)
+		srcLines := ov.Lines
+		if len(srcLines) > rows && rows >= 3 {
+			// Preserve the top and bottom borders so framed overlays never lose
+			// their ╭─ / ╰─ borders on short viewports (e.g. 60x18).
+			clamped := make([]string, 0, rows)
+			clamped = append(clamped, srcLines[:rows-1]...)
+			clamped = append(clamped, srcLines[len(srcLines)-1])
+			srcLines = clamped
+		}
+		ovH := len(srcLines)
 		if ovH > rows {
 			ovH = rows
 		}
 		maxW := 0
 		cleanLines := make([]string, ovH)
 		for i := range ovH {
-			cleanLines[i] = SanitizeHostSGR(ov.Lines[i])
+			cleanLines[i] = SanitizeHostSGR(srcLines[i])
 			if w := visibleWidth(cleanLines[i]); w > maxW {
 				maxW = w
 			}
