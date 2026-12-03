@@ -5,8 +5,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/MichaelKinsy/PiG/extensions/sdk"
 	"github.com/MichaelKinsy/PiG/extensions/sdk/tui"
@@ -2091,112 +2089,9 @@ func fitVis(s string, target int) string {
 }
 
 func visWidth(s string) int {
-	w := 0
-	for i := 0; i < len(s); {
-		if s[i] == 0x1b && i+1 < len(s) {
-			i = skipANSISequence(s, i)
-			continue
-		}
-		r, sz := utf8.DecodeRuneInString(s[i:])
-		i += sz
-		w += runeDisplayWidth(r)
-	}
-	return w
+	return tui.VisibleWidth(s)
 }
 
 func truncateVis(s string, maxWidth int, ellipsis string) string {
-	if maxWidth <= 0 {
-		return ""
-	}
-	if visWidth(s) <= maxWidth {
-		return s
-	}
-	ellW := visWidth(ellipsis)
-	budget := maxWidth
-	if ellW > 0 && ellW <= maxWidth {
-		budget = maxWidth - ellW
-	} else if ellW > maxWidth {
-		ellipsis = ""
-	}
-
-	var b strings.Builder
-	b.Grow(len(s))
-	used := 0
-	sawANSI := false
-	for i := 0; i < len(s); {
-		if s[i] == 0x1b && i+1 < len(s) {
-			next := skipANSISequence(s, i)
-			b.WriteString(s[i:next])
-			sawANSI = true
-			i = next
-			continue
-		}
-		r, sz := utf8.DecodeRuneInString(s[i:])
-		rw := runeDisplayWidth(r)
-		if used+rw > budget {
-			break
-		}
-		b.WriteString(s[i : i+sz])
-		used += rw
-		i += sz
-	}
-	if sawANSI {
-		b.WriteString("\x1b[0m")
-	}
-	if ellipsis != "" && used+ellW <= maxWidth {
-		b.WriteString(ellipsis)
-	}
-	return b.String()
-}
-
-func skipANSISequence(s string, i int) int {
-	next := s[i+1]
-	if next == '[' {
-		j := i + 2
-		for j < len(s) && (s[j] < 0x40 || s[j] > 0x7e) {
-			j++
-		}
-		if j < len(s) {
-			j++
-		}
-		return j
-	}
-	if next == ']' {
-		j := i + 2
-		for j < len(s) {
-			if s[j] == 0x07 {
-				return j + 1
-			}
-			if s[j] == 0x1b && j+1 < len(s) && s[j+1] == '\\' {
-				return j + 2
-			}
-			j++
-		}
-		return j
-	}
-	if i+2 <= len(s) {
-		return i + 2
-	}
-	return len(s)
-}
-
-func runeDisplayWidth(r rune) int {
-	if r == 0 || unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r) {
-		return 0
-	}
-	// East Asian wide / fullwidth ranges.
-	if (r >= 0x1100 && r <= 0x115F) ||
-		(r >= 0x2E80 && r <= 0x303E) ||
-		(r >= 0x3041 && r <= 0x33FF) ||
-		(r >= 0x3400 && r <= 0x4DBF) ||
-		(r >= 0x4E00 && r <= 0x9FFF) ||
-		(r >= 0xAC00 && r <= 0xD7A3) ||
-		(r >= 0xF900 && r <= 0xFAFF) ||
-		(r >= 0xFE10 && r <= 0xFE6F) ||
-		(r >= 0xFF01 && r <= 0xFF60) ||
-		(r >= 0xFFE0 && r <= 0xFFE6) ||
-		(r >= 0x1F300 && r <= 0x1FAFF) {
-		return 2
-	}
-	return 1
+	return tui.TruncateToWidth(s, maxWidth, ellipsis, false)
 }
