@@ -16,14 +16,14 @@ package frontend
 import (
 	"bytes"
 	"fmt"
+	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
 	"io"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
+	"unicode/utf8"
 )
 
 func Frontend() fe.Frontend {
@@ -138,11 +138,12 @@ type session struct {
 	resizeStartWidth int
 	draggingDivider  bool
 	sidebarOverride  int
-
-	mainNodes []treeNode
-	dockNodes []treeNode
-	overlays  []treeNode
-	prevLines []string
+	lastFooter       *fe.Footer
+	lastEditor       *fe.Editor
+	mainNodes        []treeNode
+	dockNodes        []treeNode
+	overlays         []treeNode
+	prevLines        []string
 }
 
 func (s *session) runAnimationLoop(stop <-chan struct{}) {
@@ -797,6 +798,7 @@ func (s *session) Apply(frame fe.Frame) error {
 		s.applyOpLocked(op)
 	}
 	if footer := s.findFooterLocked(); footer != nil {
+		s.lastFooter = footer
 		prevW := s.state.Config.SidebarWidth
 		prevMode := s.state.SidebarMode
 		prevVisible := s.state.SidebarVisible
@@ -920,8 +922,10 @@ func (s *session) renderScreenLocked() []string {
 	}
 
 	footer := s.findFooterLocked()
+	if footer == nil {
+		footer = s.lastFooter
+	}
 	workingNode, isWorking := s.hasWorkingLocked()
-
 	sideW, nextAuto := s.effectiveSidebarWidthLocked(cols)
 	if sideW == 0 && (s.resizing || s.draggingDivider) {
 		s.cancelResizeLocked()
@@ -1178,6 +1182,14 @@ func (s *session) renderDockLocked(width int, footer *fe.Footer, working fe.Work
 		}
 	}
 	editorMaxRows := max(6, s.rows/3)
+	hasEditor := false
+	for _, item := range s.dockNodes {
+		if ed, ok := item.node.(fe.Editor); ok {
+			cp := ed
+			s.lastEditor = &cp
+			hasEditor = true
+		}
+	}
 	for _, item := range s.dockNodes {
 		switch n := item.node.(type) {
 		case fe.Editor:
@@ -1237,10 +1249,47 @@ func (s *session) renderDockLocked(width int, footer *fe.Footer, working fe.Work
 			}
 			lines = append(lines, renderFramedModal("Settings", body, width)...)
 		case fe.Lines:
+			// When PiG captures the dock into a raw fe.Lines blob (e.g. while a ctx.Custom
+			// overlay is open), skip the raw stock editor/footer/atelier-state lines and
+			// keep rendering Atelier's cached rounded composer box cleanly underneath.
+			if !hasEditor && s.lastEditor != nil && s.state.Enabled {
+				continue
+			}
 			for _, l := range n.Lines {
-				lines = append(lines, wrapANSI(SanitizeHostSGR(l), width)...)
+				clean := SanitizeHostSGR(l)
+				plain := SanitizeTerminalText(clean)
+				if strings.Contains(plain, atelierStatePrefix) {
+					continue
+				}
+				lines = append(lines, wrapANSI(clean, width)...)
 			}
 		}
+	}
+	if !hasEditor && s.lastEditor != nil && s.state.Enabled {
+		n := *s.lastEditor
+		borderRole := composerBorderRole(thinkingLevel, hasWorking || s.state.Activity == "working")
+		innerW := max(4, width-editorFrameChrome)
+		var body []string
+		aboveCount, belowCount := 0, 0
+		if n.Text == "" {
+			ph := SanitizeTerminalText(n.Placeholder)
+			if ph == "" {
+				ph = "Ask anything... (/atelier or F6)"
+			}
+			body = []string{paint(roleAccent, "❯ ") + paintFgBg(cursorFg, cursorBg, " ") + paint(roleDim, truncatePlain(ph, max(4, innerW-3)))}
+		} else {
+			edLines, above, below := renderEditorWithCursor(n.Text, n.Cursor, max(4, innerW-2), editorMaxRows)
+			aboveCount, belowCount = above, below
+			body = make([]string, 0, len(edLines))
+			for i, l := range edLines {
+				lead := "  "
+				if i == 0 {
+					lead = paint(roleAccent, "❯ ")
+				}
+				body = append(body, lead+l)
+			}
+		}
+		lines = append(lines, renderComposerBox(body, width, borderRole, headerFn, aboveCount, belowCount)...)
 	}
 	return lines
 }
@@ -1277,13 +1326,98 @@ func (s *session) compositeOverlayLocked(screen []string, cols, rows int) {
 	if startCol < 0 {
 		startCol = 0
 	}
-	leftPad := strings.Repeat(" ", startCol)
 	for i := range ovH {
 		r := startRow + i
 		if r >= 0 && r < rows {
-			screen[r] = padRightANSI(leftPad+truncateANSI(cleanLines[i], maxW), cols)
+			ovLine := padRightANSI(truncateANSI(cleanLines[i], maxW), maxW)
+			screen[r] = spliceOverlayANSI(screen[r], ovLine, startCol, maxW, cols)
 		}
 	}
+}
+
+// spliceOverlayANSI places ovLine (of visible width ovW) at column startCol on top
+// of bgLine without erasing the surrounding transcript or right-hand sidebar.
+func spliceOverlayANSI(bgLine, ovLine string, startCol, ovW, totalCols int) string {
+	left := ""
+	if startCol > 0 {
+		left = padRightANSI(truncateANSI(bgLine, startCol), startCol) + "\x1b[0m"
+	}
+	rightStart := startCol + ovW
+	right := ""
+	if rightStart < totalCols {
+		right = sliceANSIFrom(bgLine, rightStart, totalCols-rightStart)
+	}
+	return left + ovLine + "\x1b[0m" + right
+}
+
+// sliceANSIFrom returns the substring of s starting at visible column startCol,
+// preserving any active SGR state and capping to maxCols visible cells.
+func sliceANSIFrom(s string, startCol, maxCols int) string {
+	if maxCols <= 0 {
+		return ""
+	}
+	var activeSGR strings.Builder
+	var out strings.Builder
+	col := 0
+	written := 0
+	started := false
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '[' {
+			j := i + 2
+			for j < len(s) && s[j] != 'm' {
+				j++
+			}
+			if j < len(s) {
+				seq := s[i : j+1]
+				if !started {
+					if seq == "\x1b[0m" || seq == "\x1b[m" {
+						activeSGR.Reset()
+					} else {
+						activeSGR.WriteString(seq)
+					}
+				} else {
+					out.WriteString(seq)
+				}
+				i = j + 1
+				continue
+			}
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			i++
+			continue
+		}
+		rw := runeCellWidth(r)
+		i += size
+		if !started {
+			if col+rw > startCol {
+				started = true
+				if activeSGR.Len() > 0 {
+					out.WriteString(activeSGR.String())
+				}
+				if col < startCol {
+					// Wide rune straddling startCol: pad with space.
+					out.WriteByte(' ')
+					written++
+					col += rw
+					continue
+				}
+			} else {
+				col += rw
+				continue
+			}
+		}
+		if written+rw > maxCols {
+			break
+		}
+		out.WriteRune(r)
+		written += rw
+		col += rw
+	}
+	if written < maxCols {
+		out.WriteString(strings.Repeat(" ", maxCols-written))
+	}
+	return out.String()
 }
 
 func (s *session) paintLocked() error {

@@ -380,3 +380,44 @@ func TestSidebarVerticalOverflowPreservesActivityAndContext(t *testing.T) {
 		t.Fatalf("expected Activity and Context to survive short-terminal DROP_RANK overflow, got:\n%s", screen)
 	}
 }
+
+func TestOverlayDockCapturePreservesFooterComposerAndSidebar(t *testing.T) {
+	s, _ := openTestSession(t, 140, 36, nil)
+	st := defaultAtelierState()
+	payload, _ := json.Marshal(st)
+	// Initial normal frame with Editor + Footer.
+	_ = s.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 0, Node: fe.Editor{Sendable: true}},
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "footer", Index: 1, Node: fe.Footer{
+				Model:             "gpt-6.1-sol",
+				ThinkingLevel:     "medium",
+				ContextUsage:      fe.ContextUsage{Tokens: 1000, ContextWindow: 1100000, Percent: 0.1},
+				ExtensionStatuses: []string{atelierStatePrefix + string(payload)},
+			}},
+		},
+	})
+	// Host captures dock into raw fe.Lines (including raw atelier-state JSON) while opening a centered overlay.
+	_ = s.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Remove, Region: fe.RegionDock, ID: "editor"},
+			{Kind: fe.Remove, Region: fe.RegionDock, ID: "footer"},
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "dock", Index: 0, Node: fe.Lines{
+				Lines: []string{"───", " ", "───", atelierStatePrefix + string(payload)},
+			}},
+			{Kind: fe.Insert, Region: fe.RegionOverlay, ID: "ov1", Index: 0, Node: fe.Overlay{
+				Lines: []string{"╭─ Atelier Control Center ─╮", "│ General                  │", "╰──────────────────────────╯"},
+			}},
+		},
+	})
+	screen := SanitizeTerminalText(strings.Join(s.RenderScreen(), "\n"))
+	if strings.Contains(screen, atelierStatePrefix) {
+		t.Fatalf("raw atelier-state JSON leaked during overlay capture:\n%s", screen)
+	}
+	if strings.Contains(screen, "Unavailable") {
+		t.Fatalf("context panel should stay cached instead of flipping to Unavailable during overlay:\n%s", screen)
+	}
+	if !strings.Contains(screen, "Atelier Control Center") || !strings.Contains(screen, "Activity") {
+		t.Fatalf("expected both centered overlay and right-hand sidebar to remain visible:\n%s", screen)
+	}
+}
