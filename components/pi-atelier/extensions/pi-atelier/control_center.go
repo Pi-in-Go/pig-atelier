@@ -2,10 +2,12 @@ package piatelier
 
 import (
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
 	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/MichaelKinsy/PiG/extensions/sdk/tui"
 )
 
 // controlCenterAction is returned by ControlCenterOverlay when the user
@@ -174,8 +176,8 @@ func (c *ControlCenterOverlay) filteredTools() []string {
 }
 
 func (c *ControlCenterOverlay) Render(width int) []string {
-	if width < 48 {
-		width = 48
+	if width < 6 {
+		return nil
 	}
 	if width > 84 {
 		width = 84
@@ -188,24 +190,17 @@ func (c *ControlCenterOverlay) Render(width int) []string {
 
 func (c *ControlCenterOverlay) renderMainView(width int) []string {
 	innerW := width - 2
-	border := func(s string) string { return "\x1b[1;38;2;196;167;231m" + s + "\x1b[0m" }
-	accent := func(s string) string { return "\x1b[1;38;2;120;174;255m" + s + "\x1b[0m" }
-	muted := func(s string) string { return "\x1b[38;2;154;163;176m" + s + "\x1b[0m" }
-	dim := func(s string) string { return "\x1b[38;2;114;122;134m" + s + "\x1b[0m" }
-	primary := func(s string) string { return "\x1b[38;2;226;232;240m" + s + "\x1b[0m" }
-	secStyle := func(s string) string { return "\x1b[1;38;2;196;167;231m" + s + "\x1b[0m" }
-
-	fit := func(s string, target int) string {
-		return fitVis(s, target)
-	}
+	st := newWSStyle(os.Getenv("NO_COLOR") == "")
+	secStyle := func(s string) string { return st.wrap("1;38;2;196;167;231", s) }
+	selLabel := func(s string) string { return st.wrap("1;38;2;240;244;248", s) }
+	selVal := func(s string) string { return st.wrap("1;38;2;116;224;208", s) }
+	okStyle := func(s string) string { return st.wrap("38;2;74;222;128", s) }
 
 	var out []string
 	title := " ◆ Atelier Control Center "
-	titleRem := innerW - len([]rune(title))
-	if titleRem < 2 {
-		titleRem = 2
-	}
-	out = append(out, border("┏━━")+accent(title)+border(strings.Repeat("━", titleRem-2)+"┓"))
+	titleW := visWidth(title)
+	rem := max(0, innerW-1-titleW)
+	out = append(out, truncateVis(st.border("╭─")+st.accentBold(title)+st.border(strings.Repeat("─", rem)+"╮"), width, ""))
 
 	rows := c.mainRows()
 	if c.row < 0 {
@@ -219,9 +214,9 @@ func (c *ControlCenterOverlay) renderMainView(width int) []string {
 	for i, r := range rows {
 		if r.section != "" {
 			if i > 0 {
-				out = append(out, border("┃")+strings.Repeat(" ", innerW)+border("┃"))
+				out = append(out, st.border("│")+strings.Repeat(" ", innerW)+st.border("│"))
 			}
-			out = append(out, border("┃")+fit(" "+secStyle(r.section), innerW)+border("┃"))
+			out = append(out, st.border("│")+fitVis(" "+secStyle(r.section), innerW)+st.border("│"))
 		}
 		isSel := i == c.row
 		if isSel {
@@ -230,66 +225,58 @@ func (c *ControlCenterOverlay) renderMainView(width int) []string {
 		nameCol := fmt.Sprintf("%-20s", r.label)
 		var line string
 		if isSel {
-			line = " " + accent("▸ ") + "\x1b[1;38;2;240;244;248m" + nameCol + "\x1b[0m  " + "\x1b[1;38;2;116;224;208m" + r.value + "\x1b[0m"
+			line = " " + st.accentBold("▸ ") + selLabel(nameCol) + "  " + selVal(r.value)
 		} else {
-			line = "   " + primary(nameCol) + "  " + muted(r.value)
+			line = "   " + st.primary(nameCol) + "  " + st.muted(r.value)
 		}
-		out = append(out, border("┃")+fit(line, innerW)+border("┃"))
+		out = append(out, st.border("│")+fitVis(line, innerW)+st.border("│"))
 	}
 
 	// Status & Usage summary section
 	snap := c.rt.Snapshot()
-	out = append(out, border("┠"+strings.Repeat("─", innerW)+"┨"))
-	out = append(out, border("┃")+fit(" "+secStyle("STATUS & USAGE"), innerW)+border("┃"))
+	out = append(out, st.border("├"+strings.Repeat("─", innerW)+"┤"))
+	out = append(out, st.border("│")+fitVis(" "+secStyle("STATUS & USAGE"), innerW)+st.border("│"))
 
 	turnInfo := fmt.Sprintf("Turn: %d · Tools: %d done", snap.RunActivity.TurnNumber, snap.RunActivity.CompletedCount)
 	if snap.RunActivity.FailedCount > 0 {
 		turnInfo += fmt.Sprintf(", %d failed", snap.RunActivity.FailedCount)
 	}
-	out = append(out, border("┃")+fit("   "+primary(turnInfo), innerW)+border("┃"))
+	out = append(out, st.border("│")+fitVis("   "+st.primary(turnInfo), innerW)+st.border("│"))
 
 	pulseText := formatPulseSummary(snap.WorkspacePulse)
-	out = append(out, border("┃")+fit("   "+muted(pulseText), innerW)+border("┃"))
+	out = append(out, st.border("│")+fitVis("   "+st.muted(pulseText), innerW)+st.border("│"))
 
-	out = append(out, border("┠"+strings.Repeat("─", innerW)+"┨"))
+	out = append(out, st.border("├"+strings.Repeat("─", innerW)+"┤"))
 	if c.statusLine != "" {
-		out = append(out, border("┃")+fit(" \x1b[38;2;74;222;128m✓ "+c.statusLine+"\x1b[0m", innerW)+border("┃"))
+		out = append(out, st.border("│")+fitVis(" "+okStyle("✓ "+c.statusLine), innerW)+st.border("│"))
 	} else {
-		out = append(out, border("┃")+fit(" "+muted(TruncateRunes(activeDetail, innerW-2)), innerW)+border("┃"))
+		out = append(out, st.border("│")+fitVis(" "+st.muted(TruncateRunes(activeDetail, max(1, innerW-2))), innerW)+st.border("│"))
 	}
 	help := " ↑/↓ navigate · Enter open/toggle · m/←/→ sidebar mode · Esc close"
-	out = append(out, border("┃")+fit(dim(TruncateRunes(help, innerW-1)), innerW)+border("┃"))
-	out = append(out, border("┗"+strings.Repeat("━", innerW)+"┛"))
+	out = append(out, st.border("│")+fitVis(st.dim(TruncateRunes(help, max(1, innerW-1))), innerW)+st.border("│"))
+	out = append(out, st.border("╰"+strings.Repeat("─", innerW)+"╯"))
 	return out
 }
 
 func (c *ControlCenterOverlay) renderToolsView(width int) []string {
 	innerW := width - 2
-	border := func(s string) string { return "\x1b[1;38;2;196;167;231m" + s + "\x1b[0m" }
-	accent := func(s string) string { return "\x1b[1;38;2;120;174;255m" + s + "\x1b[0m" }
-	muted := func(s string) string { return "\x1b[38;2;154;163;176m" + s + "\x1b[0m" }
-	dim := func(s string) string { return "\x1b[38;2;114;122;134m" + s + "\x1b[0m" }
-	primary := func(s string) string { return "\x1b[38;2;226;232;240m" + s + "\x1b[0m" }
-
-	fit := func(s string, target int) string {
-		return fitVis(s, target)
-	}
+	st := newWSStyle(os.Getenv("NO_COLOR") == "")
+	selLabel := func(s string) string { return st.wrap("1;38;2;240;244;248", s) }
+	enabledStyle := func(s string) string { return st.wrap("1;38;2;74;222;128", s) }
 
 	var out []string
 	title := " ◆ Active Tools "
-	titleRem := innerW - len([]rune(title))
-	if titleRem < 2 {
-		titleRem = 2
-	}
-	out = append(out, border("┏━━")+accent(title)+border(strings.Repeat("━", titleRem-2)+"┓"))
+	titleW := visWidth(title)
+	rem := max(0, innerW-1-titleW)
+	out = append(out, truncateVis(st.border("╭─")+st.accentBold(title)+st.border(strings.Repeat("─", rem)+"╮"), width, ""))
 
 	searchLabel := " Search: "
 	if c.toolQuery == "" {
-		out = append(out, border("┃")+fit(muted(searchLabel)+dim("type to filter..."), innerW)+border("┃"))
+		out = append(out, st.border("│")+fitVis(st.muted(searchLabel)+st.dim("type to filter..."), innerW)+st.border("│"))
 	} else {
-		out = append(out, border("┃")+fit(muted(searchLabel)+primary(c.toolQuery)+accent("▏"), innerW)+border("┃"))
+		out = append(out, st.border("│")+fitVis(st.muted(searchLabel)+st.primary(c.toolQuery)+st.accentBold("▏"), innerW)+st.border("│"))
 	}
-	out = append(out, border("┠"+strings.Repeat("─", innerW)+"┨"))
+	out = append(out, st.border("├"+strings.Repeat("─", innerW)+"┤"))
 
 	filtered := c.filteredTools()
 	if c.toolRow < 0 {
@@ -311,52 +298,50 @@ func (c *ControlCenterOverlay) renderToolsView(width int) []string {
 	}
 
 	if len(filtered) == 0 {
-		out = append(out, border("┃")+fit("   "+muted("No matching tools"), innerW)+border("┃"))
-		for i := 1; i < 6; i++ {
-			out = append(out, border("┃")+strings.Repeat(" ", innerW)+border("┃"))
+		out = append(out, st.border("│")+fitVis("   "+st.muted("No matching tools"), innerW)+st.border("│"))
+		for range 5 {
+			out = append(out, st.border("│")+strings.Repeat(" ", innerW)+st.border("│"))
 		}
 	} else {
-		end := c.toolScroll + maxVisible
-		if end > len(filtered) {
-			end = len(filtered)
-		}
+		end := min(c.toolScroll+maxVisible, len(filtered))
 		for i := c.toolScroll; i < end; i++ {
 			name := filtered[i]
 			isSel := i == c.toolRow
-			stateStr := "disabled"
-			stateColor := muted(stateStr)
+			stateColor := st.muted("disabled")
 			if c.activeSet[name] {
-				stateStr = "enabled"
-				stateColor = "\x1b[1;38;2;74;222;128m" + stateStr + "\x1b[0m"
+				stateColor = enabledStyle("enabled")
 			}
 			nameCol := fmt.Sprintf("%-28s", TruncateRunes(name, 28))
 			var line string
 			if isSel {
-				line = " " + accent("▸ ") + "\x1b[1;38;2;240;244;248m" + nameCol + "\x1b[0m  " + stateColor
+				line = " " + st.accentBold("▸ ") + selLabel(nameCol) + "  " + stateColor
 			} else {
-				line = "   " + primary(nameCol) + "  " + stateColor
+				line = "   " + st.primary(nameCol) + "  " + stateColor
 			}
-			out = append(out, border("┃")+fit(line, innerW)+border("┃"))
+			out = append(out, st.border("│")+fitVis(line, innerW)+st.border("│"))
 		}
 		for i := end - c.toolScroll; i < 6; i++ {
-			out = append(out, border("┃")+strings.Repeat(" ", innerW)+border("┃"))
+			out = append(out, st.border("│")+strings.Repeat(" ", innerW)+st.border("│"))
 		}
 	}
 
-	out = append(out, border("┠"+strings.Repeat("─", innerW)+"┨"))
+	out = append(out, st.border("├"+strings.Repeat("─", innerW)+"┤"))
 	if c.toolStatus != "" {
-		out = append(out, border("┃")+fit(" "+c.toolStatus, innerW)+border("┃"))
+		out = append(out, st.border("│")+fitVis(" "+c.toolStatus, innerW)+st.border("│"))
 	} else {
 		countLine := fmt.Sprintf("%d of %d tools enabled", len(c.activeSet), len(c.allTools))
-		out = append(out, border("┃")+fit(" "+muted(countLine), innerW)+border("┃"))
+		out = append(out, st.border("│")+fitVis(" "+st.muted(countLine), innerW)+st.border("│"))
 	}
 	help := " ↑/↓ navigate · Enter/Space toggle · Type to search · Esc back"
-	out = append(out, border("┃")+fit(dim(TruncateRunes(help, innerW-1)), innerW)+border("┃"))
-	out = append(out, border("┗"+strings.Repeat("━", innerW)+"┛"))
+	out = append(out, st.border("│")+fitVis(st.dim(TruncateRunes(help, max(1, innerW-1))), innerW)+st.border("│"))
+	out = append(out, st.border("╰"+strings.Repeat("─", innerW)+"╯"))
 	return out
 }
 
 func (c *ControlCenterOverlay) HandleInput(data string) (sdk.RemoteComponentResult, error) {
+	if tui.IsKeyRelease(data) {
+		return sdk.RemoteComponentResult{}, nil
+	}
 	if c.view == ccViewTools {
 		return c.handleToolsInput(data)
 	}
@@ -365,22 +350,22 @@ func (c *ControlCenterOverlay) HandleInput(data string) (sdk.RemoteComponentResu
 
 func (c *ControlCenterOverlay) handleMainInput(data string) (sdk.RemoteComponentResult, error) {
 	rows := c.mainRows()
-	switch data {
-	case "\x1b", "q", "Q", "\x1b[27u":
+	switch {
+	case tui.MatchesKey(data, tui.Key.Escape) || data == "q" || data == "Q":
 		return sdk.RemoteComponentResult{Done: true, Value: controlCenterAction{Kind: "close"}}, nil
-	case "\x1b[A", "\x1b[1;1A", "k":
+	case tui.MatchesKey(data, tui.Key.Up) || data == "k":
 		if len(rows) > 0 {
 			c.row = (c.row - 1 + len(rows)) % len(rows)
 			c.statusLine = ""
 		}
 		return sdk.RemoteComponentResult{}, nil
-	case "\x1b[B", "\x1b[1;1B", "j":
+	case tui.MatchesKey(data, tui.Key.Down) || data == "j":
 		if len(rows) > 0 {
 			c.row = (c.row + 1) % len(rows)
 			c.statusLine = ""
 		}
 		return sdk.RemoteComponentResult{}, nil
-	case "m", "M", "\x1b[C", "\x1b[D":
+	case data == "m" || data == "M" || tui.MatchesKey(data, tui.Key.Right) || tui.MatchesKey(data, tui.Key.Left):
 		if c.row >= 0 && c.row < len(rows) && rows[c.row].id == "ctrl-sidebar" {
 			c.rt.mu.Lock()
 			if c.rt.sidebarMode == SidebarModeManual {
@@ -395,7 +380,7 @@ func (c *ControlCenterOverlay) handleMainInput(data string) (sdk.RemoteComponent
 			c.statusLine = "Sidebar: " + sidebarStatusText(vis, mode)
 		}
 		return sdk.RemoteComponentResult{}, nil
-	case "\r", "\n", " ", "\x1b[13u":
+	case tui.MatchesKey(data, tui.Key.Enter) || tui.MatchesKey(data, tui.Key.Space):
 		if c.row < 0 || c.row >= len(rows) {
 			return sdk.RemoteComponentResult{}, nil
 		}
@@ -424,8 +409,9 @@ func (c *ControlCenterOverlay) handleMainInput(data string) (sdk.RemoteComponent
 
 func (c *ControlCenterOverlay) handleToolsInput(data string) (sdk.RemoteComponentResult, error) {
 	filtered := c.filteredTools()
-	switch data {
-	case "\x1b", "\x1b[27u":
+	st := newWSStyle(os.Getenv("NO_COLOR") == "")
+	switch {
+	case tui.MatchesKey(data, tui.Key.Escape):
 		if c.toolQuery != "" {
 			c.toolQuery = ""
 			c.toolRow = 0
@@ -435,19 +421,19 @@ func (c *ControlCenterOverlay) handleToolsInput(data string) (sdk.RemoteComponen
 		c.view = ccViewMain
 		c.toolStatus = ""
 		return sdk.RemoteComponentResult{}, nil
-	case "\x1b[A", "\x1b[1;1A":
+	case tui.MatchesKey(data, tui.Key.Up):
 		if len(filtered) > 0 {
 			c.toolRow = (c.toolRow - 1 + len(filtered)) % len(filtered)
 			c.toolStatus = ""
 		}
 		return sdk.RemoteComponentResult{}, nil
-	case "\x1b[B", "\x1b[1;1B":
+	case tui.MatchesKey(data, tui.Key.Down):
 		if len(filtered) > 0 {
 			c.toolRow = (c.toolRow + 1) % len(filtered)
 			c.toolStatus = ""
 		}
 		return sdk.RemoteComponentResult{}, nil
-	case "\x7f", "\b": // Backspace
+	case tui.MatchesKey(data, tui.Key.Backspace):
 		if len(c.toolQuery) > 0 {
 			runes := []rune(c.toolQuery)
 			c.toolQuery = string(runes[:len(runes)-1])
@@ -455,20 +441,20 @@ func (c *ControlCenterOverlay) handleToolsInput(data string) (sdk.RemoteComponen
 			c.toolScroll = 0
 		}
 		return sdk.RemoteComponentResult{}, nil
-	case "\r", "\n", " ", "\x1b[13u":
+	case tui.MatchesKey(data, tui.Key.Enter) || tui.MatchesKey(data, tui.Key.Space):
 		if c.toolRow >= 0 && c.toolRow < len(filtered) {
 			name := filtered[c.toolRow]
 			if c.activeSet[name] {
 				if len(c.activeSet) <= 1 {
-					c.toolStatus = "\x1b[38;2;250;179;135m! At least one tool must remain active\x1b[0m"
+					c.toolStatus = st.warn("! At least one tool must remain active")
 					c.ctx.Notify("At least one tool must remain active", "warning")
 					return sdk.RemoteComponentResult{}, nil
 				}
 				delete(c.activeSet, name)
-				c.toolStatus = "\x1b[38;2;154;163;176mDisabled " + name + "\x1b[0m"
+				c.toolStatus = st.muted("Disabled " + name)
 			} else {
 				c.activeSet[name] = true
-				c.toolStatus = "\x1b[38;2;74;222;128m✓ Enabled " + name + "\x1b[0m"
+				c.toolStatus = st.wrap("38;2;74;222;128", "✓ Enabled "+name)
 			}
 			next := make([]string, 0, len(c.activeSet))
 			for _, t := range c.allTools {
@@ -477,16 +463,18 @@ func (c *ControlCenterOverlay) handleToolsInput(data string) (sdk.RemoteComponen
 				}
 			}
 			c.ctx.SetActiveTools(next)
-			c.rt.mu.Lock()
-			c.rt.activeTools = next
-			c.rt.availableTools = len(c.allTools)
-			c.rt.mu.Unlock()
+			c.rt.refreshTools(c.ctx)
 			c.rt.publish(c.ctx)
 		}
 		return sdk.RemoteComponentResult{}, nil
 	default:
-		// Printable single-character search input (avoid escape sequences)
-		if len(data) > 0 && data[0] != 0x1b && data[0] >= 0x20 {
+		// Printable search input (handles Kitty CSI-u printable keys and plain UTF-8)
+		if ch, ok := tui.DecodePrintableKey(data); ok && ch != "" {
+			c.toolQuery += ch
+			c.toolRow = 0
+			c.toolScroll = 0
+			c.toolStatus = ""
+		} else if len(data) > 0 && data[0] != 0x1b && data[0] >= 0x20 {
 			c.toolQuery += data
 			c.toolRow = 0
 			c.toolScroll = 0
@@ -514,7 +502,11 @@ func formatPulseSummary(p WorkspacePulse) string {
 		}
 		parts := []string{fmt.Sprintf("Workspace: %s", branch)}
 		if p.Dirty {
-			parts = append(parts, fmt.Sprintf("%d changed", len(p.Files)))
+			changed := p.TrackedFiles + p.UntrackedFiles
+			if changed == 0 {
+				changed = len(p.Files)
+			}
+			parts = append(parts, fmt.Sprintf("%d changed", changed))
 		}
 		if p.LinesAdded > 0 || p.LinesRemoved > 0 {
 			parts = append(parts, fmt.Sprintf("+%d -%d", p.LinesAdded, p.LinesRemoved))

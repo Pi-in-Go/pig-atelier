@@ -344,25 +344,56 @@ func LoadConfigFromPaths(userPath, projectPath string, projectTrusted bool) (Con
 	return cfg, warnings
 }
 
+func atomicWriteFile(path string, data []byte) error {
+	target := path
+	if resolved, err := filepath.EvalSymlinks(path); err == nil && resolved != "" {
+		target = resolved
+	}
+	dir := filepath.Dir(target)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".pi-atelier-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
 // SaveConfig atomically writes cfg to path (creating parent directories if needed).
 func SaveConfig(path string, cfg Config) error {
 	if path == "" {
 		return errors.New("config path is empty")
 	}
 	normalizeConfig(&cfg)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return atomicWriteFile(path, data)
 }
 
 var configSaveMu sync.Mutex
@@ -388,19 +419,12 @@ func SaveUserConfigPatch(userPath string, patch map[string]any) error {
 	for k, v := range patch {
 		current[k] = v
 	}
-	if err := os.MkdirAll(filepath.Dir(userPath), 0o755); err != nil {
-		return err
-	}
 	data, err := json.MarshalIndent(current, "", "  ")
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
-	tmp := userPath + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, userPath)
+	return atomicWriteFile(userPath, data)
 }
 
 func readJSONMap(path string) (map[string]any, error) {

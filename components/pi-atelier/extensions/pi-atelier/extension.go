@@ -1,10 +1,12 @@
 package piatelier
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -42,6 +44,8 @@ type prefillTracker struct {
 const (
 	prefillSignificantTokens = 1024
 	prefillSignificantMs     = 300 * time.Millisecond
+	prefillPublishInterval   = 100 * time.Millisecond
+	streamPublishInterval    = 250 * time.Millisecond
 )
 
 func (p *prefillTracker) reset() {
@@ -158,30 +162,39 @@ type PublishedState struct {
 
 // Runtime owns the extension's mutable session state.
 type Runtime struct {
-	mu               sync.Mutex
-	enabled          bool
-	sidebarVisible   bool
-	sidebarMode      SidebarMode
-	activity         string
-	workingLabel     string
-	prefill          prefillTracker
-	providerFailed   bool
-	askUserBlocked   bool
-	inputRequestSeq  int
-	shortcutWarnings []string
-	shortcutWarned   bool
-	cwd              string
-	userConfigPath   string
-	config           Config
-	runActivity      *RunActivityTracker
-	workspacePulse   WorkspacePulse
-	todos            []NormalizedTodo
-	sessionRecap     SessionRecap
-	activeTools      []string
-	availableTools   int
-	notifier         *CompletionNotifier
-	gitRunner        GitRunner
-	now              func() time.Time
+	mu                 sync.Mutex
+	publishMu          sync.Mutex
+	lastPublishedJSON  []byte
+	lastPrefillPublish time.Time
+	lastStreamPublish  time.Time
+	pulseInFlight      bool
+	pulsePending       bool
+	enabled            bool
+	projectTrusted     bool
+	sidebarVisible     bool
+	sidebarMode        SidebarMode
+	activity           string
+	workingLabel       string
+	prefill            prefillTracker
+	providerFailed     bool
+	askUserBlocked     bool
+	inputRequestSeq    int
+	shortcutPlan       ShortcutPlan
+	shortcutPlanSet    bool
+	shortcutWarnings   []string
+	shortcutWarned     bool
+	cwd                string
+	userConfigPath     string
+	config             Config
+	runActivity        *RunActivityTracker
+	workspacePulse     WorkspacePulse
+	todos              []NormalizedTodo
+	sessionRecap       SessionRecap
+	activeTools        []string
+	availableTools     int
+	notifier           *CompletionNotifier
+	gitRunner          GitRunner
+	now                func() time.Time
 }
 
 func NewRuntime(userCfgPath string, nowFn func() time.Time, gitRunner GitRunner, notifyExec NotifyExecFunc) *Runtime {
@@ -262,8 +275,11 @@ func (r *Runtime) Register(ext *sdk.Extension) {
 		r.activity = "working"
 		r.workingLabel = "Thinking..."
 		r.prefill.reset()
+		r.lastPrefillPublish = time.Time{}
+		r.lastStreamPublish = time.Time{}
 		r.runActivity.StartRun()
 		r.mu.Unlock()
+		r.refreshTools(ctx)
 		r.notifier.RunStarted()
 		r.publish(ctx)
 		return nil, nil
@@ -287,21 +303,19 @@ func (r *Runtime) Register(ext *sdk.Extension) {
 		if enabled {
 			r.runActivity.StartResponse()
 			r.prefill.reset()
+			r.lastPrefillPublish = time.Time{}
+			r.lastStreamPublish = time.Time{}
 		}
 		r.mu.Unlock()
-		if !enabled || !prefillOn || len(providers) == 0 {
+		if !enabled || !prefillOn || len(providers) == 0 || !isTUIMode(ctx) {
 			return nil, nil
 		}
 		provider := strings.ToLower(strings.TrimSpace(ctx.ModelProvider()))
 		if provider != "" && providerAllowed(provider, providers) {
 			if payload, ok := data["payload"].(map[string]any); ok {
 				if stream, ok := payload["stream"].(bool); !ok || stream {
-					out := make(map[string]any, len(payload)+1)
-					for k, v := range payload {
-						out[k] = v
-					}
-					out["return_progress"] = true
-					return out, nil
+					payload["return_progress"] = true
+					return payload, nil
 				}
 			}
 		}
@@ -312,16 +326,26 @@ func (r *Runtime) Register(ext *sdk.Extension) {
 		return nil, nil
 	})
 	ext.OnEvent(sdk.EventMessageUpdate, func(ctx sdk.Context, data map[string]any) (any, error) {
+		shouldPublish := false
 		r.mu.Lock()
 		if r.enabled {
 			if est := estimateMessageTokens(data["message"]); est > 0 {
+				firstToken := r.lastStreamPublish.IsZero()
 				r.runActivity.UpdateResponseEstimate(est)
-				if r.workingLabel == "" || r.workingLabel == "Thinking..." || r.workingLabel == "Working..." {
+				if r.workingLabel == "" || r.workingLabel == "Thinking..." || r.workingLabel == "Working..." || strings.HasPrefix(r.workingLabel, "Prefilling ") {
 					r.workingLabel = "Responding..."
+				}
+				now := r.now()
+				if firstToken || now.Sub(r.lastStreamPublish) >= streamPublishInterval {
+					r.lastStreamPublish = now
+					shouldPublish = true
 				}
 			}
 		}
 		r.mu.Unlock()
+		if shouldPublish {
+			r.publish(ctx)
+		}
 		return nil, nil
 	})
 	ext.OnEvent(sdk.EventMessageEnd, func(ctx sdk.Context, data map[string]any) (any, error) {
@@ -399,8 +423,8 @@ func (r *Runtime) Register(ext *sdk.Extension) {
 		}
 		return nil, nil
 	})
-	ext.OnEvent(sdk.EventAgentSettled, func(ctx sdk.Context, _ map[string]any) (any, error) {
-		r.onAgentSettled(ctx)
+	ext.OnEvent(sdk.EventAgentSettled, func(ctx sdk.Context, data map[string]any) (any, error) {
+		r.onAgentSettled(ctx, data)
 		return nil, nil
 	})
 	ext.OnEvent(sdk.EventSessionShutdown, func(ctx sdk.Context, _ map[string]any) (any, error) {
@@ -427,9 +451,10 @@ func (r *Runtime) Register(ext *sdk.Extension) {
 	r.mu.Unlock()
 	plan := planShortcuts(cfg)
 	r.mu.Lock()
+	r.shortcutPlan = plan
+	r.shortcutPlanSet = true
 	r.shortcutWarnings = plan.Warnings
 	r.mu.Unlock()
-
 	defaultOpen := DefaultConfig().Shortcut
 	ext.Shortcut(defaultOpen, "Open Pi Atelier", func(ctx sdk.Context) error {
 		return r.openControlCenter(ctx)
@@ -467,7 +492,7 @@ func (r *Runtime) onSessionStart(ctx sdk.Context) {
 			userPath = p
 		}
 	}
-	projectTrusted := true
+	projectTrusted := false
 	if trusted, err := ctx.IsProjectTrusted(); err == nil {
 		projectTrusted = trusted
 	}
@@ -479,7 +504,10 @@ func (r *Runtime) onSessionStart(ctx sdk.Context) {
 	r.mu.Lock()
 	r.cwd = cwd
 	r.userConfigPath = userPath
+	r.projectTrusted = projectTrusted
 	r.config = cfg
+	r.activity = "ready"
+	r.providerFailed = false
 	r.sidebarVisible = cfg.ShowSidebarOnStartup
 	r.sidebarMode = SidebarModeManual
 	r.workingLabel = ""
@@ -538,7 +566,8 @@ func (r *Runtime) onMessageEnd(ctx sdk.Context, data map[string]any) {
 	r.publish(ctx)
 }
 
-func (r *Runtime) onAgentSettled(ctx sdk.Context) {
+func (r *Runtime) onAgentSettled(ctx sdk.Context, data map[string]any) {
+	aborted := isAbortedEvent(ctx, data, nil)
 	r.mu.Lock()
 	r.runActivity.Settle()
 	r.prefill.reset()
@@ -557,7 +586,7 @@ func (r *Runtime) onAgentSettled(ctx sdk.Context) {
 
 	r.publish(ctx)
 
-	if enabled && notifyOn {
+	if enabled && notifyOn && !aborted {
 		sessionName := ""
 		if namePtr, err := ctx.GetSessionName(); err == nil && namePtr != nil {
 			sessionName = *namePtr
@@ -627,6 +656,10 @@ func (r *Runtime) onProviderStreamEvent(ctx sdk.Context, event map[string]any) {
 	wasShowing := r.prefill.snapshot != nil
 	if isGenerationStartChunk(chunk) {
 		r.prefill.reset()
+		r.lastPrefillPublish = time.Time{}
+		if wasShowing {
+			r.workingLabel = "Responding..."
+		}
 		r.mu.Unlock()
 		if wasShowing {
 			r.publish(ctx)
@@ -693,59 +726,61 @@ func (r *Runtime) onProviderStreamEvent(ctx sdk.Context, event map[string]any) {
 	r.prefill.previousProcessed = processed
 	r.prefill.previousTimeMs = timeMs
 	r.workingLabel = fmt.Sprintf("Prefilling %d%%...", int(math.Round(pct*100)))
+	isTransition := !wasShowing || pct >= 1.0
+	shouldPublish := isTransition || r.lastPrefillPublish.IsZero() || now.Sub(r.lastPrefillPublish) >= prefillPublishInterval
+	if shouldPublish {
+		r.lastPrefillPublish = now
+	}
 	r.mu.Unlock()
-	r.publish(ctx)
+	if shouldPublish {
+		r.publish(ctx)
+	}
 }
 
 func (r *Runtime) reconstructFromBranch(ctx sdk.Context) {
-	entries, err := ctx.GetEntries()
+	entries, err := ctx.SessionManager().GetBranch(nil)
 	if err != nil {
 		return
 	}
 	var todos []NormalizedTodo
 	var recap SessionRecap
-	for _, raw := range entries {
-		var entry struct {
-			Type       string         `json:"type"`
-			CustomType string         `json:"customType"`
-			Data       map[string]any `json:"data"`
-			Message    map[string]any `json:"message"`
-		}
-		if json.Unmarshal(raw, &entry) != nil {
-			continue
-		}
-		if entry.Type == "custom" && entry.CustomType == SessionGoalEntry && entry.Data != nil {
-			if text, ok := entry.Data["text"].(string); ok {
+	for _, entry := range entries {
+		entryType, _ := entry["type"].(string)
+		customType, _ := entry["customType"].(string)
+		data, _ := entry["data"].(map[string]any)
+		msg, _ := entry["message"].(map[string]any)
+		if entryType == "custom" && customType == SessionGoalEntry && data != nil {
+			if text, ok := data["text"].(string); ok {
 				recap.Goal = NormalizeGoal(text)
 				recap.GoalSource = "goal"
 				recap.AutoRegenerate = false
-			} else if entry.Data["text"] == nil {
+			} else if data["text"] == nil {
 				recap.Goal = ""
 				recap.GoalSource = ""
 			}
-			if regen, ok := entry.Data["regenerate"].(bool); ok && regen {
+			if regen, ok := data["regenerate"].(bool); ok && regen {
 				recap.AutoRegenerate = true
 			}
 		}
-		if entry.Type == "custom" && entry.CustomType == SessionRecapEntry && entry.Data != nil {
-			if about, ok := entry.Data["about"].(string); ok && recap.Goal == "" {
+		if entryType == "custom" && customType == SessionRecapEntry && data != nil {
+			if about, ok := data["about"].(string); ok && recap.Goal == "" {
 				recap.Goal = NormalizeGoal(about)
 				recap.GoalSource = "summary"
 			}
-			if st, ok := entry.Data["status"].(string); ok && st != "" {
+			if st, ok := data["status"].(string); ok && st != "" {
 				recap.Status = NormalizeGoal(st)
 				recap.StatusSource = "summary"
 			}
-			if model, ok := entry.Data["model"].(string); ok {
+			if model, ok := data["model"].(string); ok {
 				recap.Model = model
 			}
 		}
-		if entry.Type == "message" && entry.Message != nil {
-			role, _ := entry.Message["role"].(string)
-			toolName, _ := entry.Message["toolName"].(string)
-			isErr, _ := entry.Message["isError"].(bool)
+		if entryType == "message" && msg != nil {
+			role, _ := msg["role"].(string)
+			toolName, _ := msg["toolName"].(string)
+			isErr, _ := msg["isError"].(bool)
 			if role == "toolResult" && toolName == "todo" && !isErr {
-				if parsed, ok := TodosFromDetails(entry.Message["details"]); ok {
+				if parsed, ok := TodosFromDetails(msg["details"]); ok {
 					todos = parsed
 				}
 			}
@@ -758,17 +793,56 @@ func (r *Runtime) reconstructFromBranch(ctx sdk.Context) {
 }
 
 func (r *Runtime) refreshWorkspacePulse(ctx sdk.Context) {
-	r.mu.Lock()
-	cwd := r.cwd
-	runner := r.gitRunner
-	r.mu.Unlock()
-	if cwd == "" {
+	if !isTUIMode(ctx) {
 		return
 	}
-	pulse := InspectWorkspacePulse(context.Background(), cwd, runner)
 	r.mu.Lock()
-	r.workspacePulse = pulse
+	if !r.enabled || !r.projectTrusted || r.cwd == "" {
+		r.mu.Unlock()
+		return
+	}
+	if r.pulseInFlight {
+		r.pulsePending = true
+		r.mu.Unlock()
+		return
+	}
+	r.pulseInFlight = true
 	r.mu.Unlock()
+
+	go func() {
+		for {
+			r.mu.Lock()
+			cwd := r.cwd
+			runner := r.gitRunner
+			enabled := r.enabled
+			trusted := r.projectTrusted
+			r.pulsePending = false
+			r.mu.Unlock()
+
+			if !enabled || !trusted || cwd == "" {
+				r.mu.Lock()
+				r.pulseInFlight = false
+				r.mu.Unlock()
+				return
+			}
+
+			pulse := InspectWorkspacePulse(context.Background(), cwd, runner)
+
+			r.mu.Lock()
+			r.workspacePulse = pulse
+			again := r.pulsePending && r.enabled && r.projectTrusted && r.cwd != ""
+			if !again {
+				r.pulseInFlight = false
+			}
+			r.mu.Unlock()
+
+			r.publish(ctx)
+
+			if !again {
+				return
+			}
+		}
+	}()
 }
 
 // UserConfigPath returns the runtime's configured user config file path.
@@ -808,6 +882,16 @@ func (r *Runtime) Snapshot() PublishedState {
 		cp := *r.prefill.snapshot
 		prefillCopy = &cp
 	}
+	cfg := r.config
+	if r.shortcutPlanSet {
+		if r.shortcutPlan.Open != "" {
+			cfg.Shortcut = r.shortcutPlan.Open
+		} else {
+			cfg.Shortcut = DefaultConfig().Shortcut
+		}
+		cfg.ResizeShortcut = r.shortcutPlan.Resize
+		cfg.ToggleShortcut = r.shortcutPlan.Toggle
+	}
 	return PublishedState{
 		Enabled:         r.enabled,
 		SidebarVisible:  r.sidebarVisible,
@@ -815,7 +899,7 @@ func (r *Runtime) Snapshot() PublishedState {
 		Activity:        r.activity,
 		WorkingLabel:    r.workingLabel,
 		Prefill:         prefillCopy,
-		Config:          r.config,
+		Config:          cfg,
 		RunActivity:     r.runActivity.Snapshot(),
 		WorkspacePulse:  r.workspacePulse,
 		Todos:           todos,
@@ -839,34 +923,43 @@ func (r *Runtime) refreshTools(ctx sdk.Context) {
 }
 
 func (r *Runtime) clearStatus(ctx sdk.Context) {
-	if !isTUIMode(ctx) {
+	if !isTUIMode(ctx) || os.Getenv("PIG_ATELIER_STOCK_TUI") == "1" {
 		return
 	}
-	ctx.SetStatus(StateStatusKey, "")
+	r.publishMu.Lock()
+	defer r.publishMu.Unlock()
+	r.lastPublishedJSON = nil
 	ctx.ClearStatus(StateStatusKey)
 }
 
+var disabledStatePayload = []byte(`{"enabled":false,"sidebarVisible":false,"activity":"ready"}`)
+
 func (r *Runtime) publish(ctx sdk.Context) {
-	if !isTUIMode(ctx) {
+	if !isTUIMode(ctx) || os.Getenv("PIG_ATELIER_STOCK_TUI") == "1" {
 		return
 	}
+	r.publishMu.Lock()
+	defer r.publishMu.Unlock()
+
 	r.mu.Lock()
 	enabled := r.enabled
 	r.mu.Unlock()
+
+	var data []byte
 	if !enabled {
-		r.clearStatus(ctx)
+		data = disabledStatePayload
+	} else {
+		snap := r.Snapshot()
+		var err error
+		data, err = json.Marshal(snap)
+		if err != nil {
+			return
+		}
+	}
+	if bytes.Equal(data, r.lastPublishedJSON) {
 		return
 	}
-	if active, err := ctx.GetActiveTools(); err == nil {
-		r.mu.Lock()
-		r.activeTools = active
-		r.mu.Unlock()
-	}
-	snap := r.Snapshot()
-	data, err := json.Marshal(snap)
-	if err != nil {
-		return
-	}
+	r.lastPublishedJSON = append(r.lastPublishedJSON[:0], data...)
 	ctx.SetStatus(StateStatusKey, StatePrefix+string(data))
 }
 
@@ -932,7 +1025,7 @@ func (r *Runtime) HandleCommand(ctx sdk.Context, rawArgs string) error {
 		r.runActivity.ResetResponse()
 		r.mu.Unlock()
 		r.notifier.Reset()
-		r.clearStatus(ctx)
+		r.publish(ctx)
 		ctx.Notify("Pi Atelier disabled", "info")
 		return nil
 	case "usage":
@@ -998,38 +1091,40 @@ func (r *Runtime) handleSidebarCommand(ctx sdk.Context, args []string) error {
 		mode := r.sidebarMode
 		r.mu.Unlock()
 		r.publish(ctx)
-		ctx.Notify(sidebarStatusText(vis, mode), "info")
+		ctx.Notify("Sidebar: "+sidebarStatusText(vis, mode), "info")
 		return nil
 	}
 	switch args[0] {
+	case "toggle":
+		r.toggleSidebar(ctx)
 	case "on":
 		r.mu.Lock()
 		r.sidebarVisible = true
 		mode := r.sidebarMode
 		r.mu.Unlock()
 		r.publish(ctx)
-		ctx.Notify(sidebarStatusText(true, mode), "info")
+		ctx.Notify("Sidebar: "+sidebarStatusText(true, mode), "info")
 	case "off":
 		r.mu.Lock()
 		r.sidebarVisible = false
 		mode := r.sidebarMode
 		r.mu.Unlock()
 		r.publish(ctx)
-		ctx.Notify(sidebarStatusText(false, mode), "info")
+		ctx.Notify("Sidebar: "+sidebarStatusText(false, mode), "info")
 	case "auto":
 		r.mu.Lock()
 		r.sidebarMode = SidebarModeAuto
 		vis := r.sidebarVisible
 		r.mu.Unlock()
 		r.publish(ctx)
-		ctx.Notify(sidebarStatusText(vis, SidebarModeAuto), "info")
+		ctx.Notify("Sidebar: "+sidebarStatusText(vis, SidebarModeAuto), "info")
 	case "manual":
 		r.mu.Lock()
 		r.sidebarMode = SidebarModeManual
 		vis := r.sidebarVisible
 		r.mu.Unlock()
 		r.publish(ctx)
-		ctx.Notify(sidebarStatusText(vis, SidebarModeManual), "info")
+		ctx.Notify("Sidebar: "+sidebarStatusText(vis, SidebarModeManual), "info")
 	case "tools":
 		r.mu.Lock()
 		if len(args) == 1 {
@@ -1045,7 +1140,9 @@ func (r *Runtime) handleSidebarCommand(ctx sdk.Context, args []string) error {
 		}
 		show := r.config.ShowSidebarToolNames
 		r.mu.Unlock()
-		_ = r.SaveUserConfigPatch(map[string]any{"showSidebarToolNames": show})
+		if err := r.SaveUserConfigPatch(map[string]any{"showSidebarToolNames": show}); err != nil {
+			ctx.Notify(fmt.Sprintf("Could not save setting: %v", err), "warning")
+		}
 		r.publish(ctx)
 		if show {
 			ctx.Notify("Sidebar tool names: shown", "info")
@@ -1066,7 +1163,9 @@ func (r *Runtime) handleSidebarCommand(ctx sdk.Context, args []string) error {
 		r.mu.Lock()
 		r.config.SidebarWidth = w
 		r.mu.Unlock()
-		_ = r.SaveUserConfigPatch(map[string]any{"sidebarWidth": w})
+		if err := r.SaveUserConfigPatch(map[string]any{"sidebarWidth": w}); err != nil {
+			ctx.Notify(fmt.Sprintf("Could not save setting: %v", err), "warning")
+		}
 		r.publish(ctx)
 		ctx.Notify(fmt.Sprintf("Sidebar width: %d columns", w), "info")
 	case "anchor":
@@ -1077,7 +1176,9 @@ func (r *Runtime) handleSidebarCommand(ctx sdk.Context, args []string) error {
 		r.mu.Lock()
 		r.config.SidebarAnchor = SidebarAnchor(args[1])
 		r.mu.Unlock()
-		_ = r.SaveUserConfigPatch(map[string]any{"sidebarAnchor": args[1]})
+		if err := r.SaveUserConfigPatch(map[string]any{"sidebarAnchor": args[1]}); err != nil {
+			ctx.Notify(fmt.Sprintf("Could not save setting: %v", err), "warning")
+		}
 		r.publish(ctx)
 		ctx.Notify("Sidebar anchor: "+args[1], "info")
 	case "style":
@@ -1088,11 +1189,13 @@ func (r *Runtime) handleSidebarCommand(ctx sdk.Context, args []string) error {
 		r.mu.Lock()
 		r.config.SidebarStyle = SidebarStyle(args[1])
 		r.mu.Unlock()
-		_ = r.SaveUserConfigPatch(map[string]any{"sidebarStyle": args[1]})
+		if err := r.SaveUserConfigPatch(map[string]any{"sidebarStyle": args[1]}); err != nil {
+			ctx.Notify(fmt.Sprintf("Could not save setting: %v", err), "warning")
+		}
 		r.publish(ctx)
 		ctx.Notify("Sidebar style: "+args[1], "info")
 	default:
-		ctx.Notify("Usage: /atelier sidebar [auto|manual|on|off|tools|width|anchor|style]", "warning")
+		ctx.Notify("Usage: /atelier sidebar [toggle|auto|manual|on|off|tools|width|anchor|style]", "warning")
 	}
 	return nil
 }
@@ -1107,11 +1210,13 @@ func (r *Runtime) applyPreset(ctx sdk.Context, preset PresetName) error {
 	density := r.config.Density
 	segLayout := r.config.SegmentLayout
 	r.mu.Unlock()
-	_ = r.SaveUserConfigPatch(map[string]any{
+	if err := r.SaveUserConfigPatch(map[string]any{
 		"preset":        preset,
 		"density":       density,
 		"segmentLayout": segLayout,
-	})
+	}); err != nil {
+		ctx.Notify(fmt.Sprintf("Could not save preset: %v", err), "warning")
+	}
 	r.publish(ctx)
 	ctx.Notify("Status rail preset: "+string(preset), "info")
 	return nil
@@ -1129,7 +1234,7 @@ func (r *Runtime) toggleSidebar(ctx sdk.Context) {
 	mode := r.sidebarMode
 	r.mu.Unlock()
 	r.publish(ctx)
-	ctx.Notify(sidebarStatusText(vis, mode), "info")
+	ctx.Notify("Sidebar: "+sidebarStatusText(vis, mode), "info")
 }
 
 func (r *Runtime) handleResizeShortcut(ctx sdk.Context) error {
@@ -1179,6 +1284,9 @@ func (r *Runtime) openSettingsMenu(ctx sdk.Context, page string) error {
 		return nil
 	}
 	ws := NewSettingsWorkspaceOverlay(r, func() { r.publish(ctx) }, page)
+	if h := ctx.Height(); h > 0 {
+		ws.SetViewportHeight(h)
+	}
 	_, err := ctx.Custom(ws, sdk.RemoteOverlayOptions{
 		Overlay: true,
 		OverlayOptions: &sdk.OverlayOptions{
@@ -1315,12 +1423,41 @@ func estimateMessageTokens(raw any) int {
 	if !ok {
 		return 0
 	}
-	text := extractAssistantText(msg)
-	if len(text) == 0 {
+	chars := 0
+	switch content := msg["content"].(type) {
+	case string:
+		chars = len(content)
+	case []any:
+		for _, part := range content {
+			m, ok := part.(map[string]any)
+			if !ok {
+				continue
+			}
+			switch t, _ := m["type"].(string); t {
+			case "text":
+				if txt, ok := m["text"].(string); ok {
+					chars += len(txt)
+				}
+			case "thinking":
+				if txt, ok := m["thinking"].(string); ok {
+					chars += len(txt)
+				}
+			case "toolCall":
+				if args, ok := m["arguments"].(string); ok {
+					chars += len(args)
+				} else if argsMap, ok := m["arguments"].(map[string]any); ok {
+					if b, err := json.Marshal(argsMap); err == nil {
+						chars += len(b)
+					}
+				}
+			}
+		}
+	}
+	if chars == 0 {
 		return 0
 	}
 	// ~4 chars per token heuristic matching Pi's streaming token estimate.
-	est := len(text) / 4
+	est := chars / 4
 	if est < 1 {
 		est = 1
 	}

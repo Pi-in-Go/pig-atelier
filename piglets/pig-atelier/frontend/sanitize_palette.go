@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 )
@@ -59,8 +60,25 @@ var paletteRGB = map[role]rgb{
 	roleChartGold:  {234, 200, 110},
 }
 
+var (
+	noColorOnce sync.Once
+	noColorVal  bool
+	noMouseOnce sync.Once
+	noMouseVal  bool
+)
+
 func noColorEnabled() bool {
-	return os.Getenv("NO_COLOR") != ""
+	noColorOnce.Do(func() {
+		noColorVal = os.Getenv("NO_COLOR") != ""
+	})
+	return noColorVal
+}
+
+func noMouseEnabled() bool {
+	noMouseOnce.Do(func() {
+		noMouseVal = os.Getenv("PIG_ATELIER_NO_MOUSE") == "1"
+	})
+	return noMouseVal
 }
 
 var tintBase = rgb{92, 96, 102}
@@ -272,18 +290,71 @@ func visibleWidth(s string) int {
 }
 
 func runeCellWidth(r rune) int {
-	// CJK / fullwidth ranges.
-	if (r >= 0x1100 && r <= 0x115f) ||
-		(r >= 0x2e80 && r <= 0x9fff) ||
-		(r >= 0xac00 && r <= 0xd7a3) ||
-		(r >= 0xf900 && r <= 0xfaff) ||
-		(r >= 0xfe10 && r <= 0xfe6f) ||
-		(r >= 0xff00 && r <= 0xff60) ||
-		(r >= 0xffe0 && r <= 0xffe6) ||
-		(r >= 0x1f300 && r <= 0x1faff) {
+	if r >= 0x20 && r < 0x7f {
+		return 1
+	}
+	if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+		return 0
+	}
+	// Zero-width combining marks, format controls, ZWJ, and variation selectors.
+	if r == 0x200D ||
+		(r >= 0xFE00 && r <= 0xFE0F) ||
+		(r >= 0xE0100 && r <= 0xE01EF) ||
+		unicode.Is(unicode.Mn, r) ||
+		unicode.Is(unicode.Me, r) ||
+		unicode.Is(unicode.Cf, r) {
+		return 0
+	}
+	// East Asian Wide/Fullwidth and Emoji_Presentation BMP/SMP symbols.
+	if (r >= 0x1100 && r <= 0x115F) ||
+		(r >= 0x231A && r <= 0x231B) ||
+		(r >= 0x2329 && r <= 0x232A) ||
+		(r >= 0x23E9 && r <= 0x23F3) ||
+		(r >= 0x23F8 && r <= 0x23FA) ||
+		(r >= 0x25FD && r <= 0x25FE) ||
+		isBMPEmojiPresentation(r) ||
+		(r >= 0x2B1B && r <= 0x2B1C) ||
+		r == 0x2B50 || r == 0x2B55 ||
+		(r >= 0x2E80 && r <= 0x303E) ||
+		(r >= 0x3040 && r <= 0xA4CF) ||
+		(r >= 0xA960 && r <= 0xA97C) ||
+		(r >= 0xAC00 && r <= 0xD7A3) ||
+		(r >= 0xF900 && r <= 0xFAFF) ||
+		(r >= 0xFE10 && r <= 0xFE19) ||
+		(r >= 0xFE30 && r <= 0xFE6F) ||
+		(r >= 0xFF00 && r <= 0xFF60) ||
+		(r >= 0xFFE0 && r <= 0xFFE6) ||
+		(r >= 0x1F000 && r <= 0x1FAFF) ||
+		(r >= 0x20000 && r <= 0x3FFFD) {
 		return 2
 	}
 	return 1
+}
+
+func isBMPEmojiPresentation(r rune) bool {
+	if r < 0x2600 || r > 0x27BF {
+		return false
+	}
+	switch {
+	case r >= 0x2614 && r <= 0x2615,
+		r >= 0x2648 && r <= 0x2653,
+		r == 0x267F, r == 0x2693, r == 0x26A1,
+		r >= 0x26AA && r <= 0x26AB,
+		r >= 0x26BD && r <= 0x26BE,
+		r >= 0x26C4 && r <= 0x26C5,
+		r == 0x26CE, r == 0x26D4, r == 0x26EA,
+		r >= 0x26F2 && r <= 0x26F3,
+		r == 0x26F5, r == 0x26FA, r == 0x26FD,
+		r == 0x2705,
+		r >= 0x270A && r <= 0x270B,
+		r == 0x2728, r == 0x274C, r == 0x274E,
+		r >= 0x2753 && r <= 0x2755,
+		r == 0x2757,
+		r >= 0x2795 && r <= 0x2797,
+		r == 0x27B0, r == 0x27BF:
+		return true
+	}
+	return false
 }
 
 // truncateANSI truncates an ANSI-styled string to at most maxCols visible cells

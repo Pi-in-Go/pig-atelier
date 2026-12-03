@@ -76,13 +76,8 @@ func (f *atelierFrontend) Open(env fe.Env) (fe.Session, error) {
 			if s.closed || s.suspended {
 				return
 			}
-			if c, r, ok := queryTerminalSize(s.ttyFD); ok {
-				if c != s.cols || r != s.rows {
-					s.cols = c
-					s.rows = r
-					s.prevLines = nil
-					_ = s.paintLocked()
-				}
+			if s.refreshTerminalSizeLocked() {
+				_ = s.paintLocked()
 			}
 		})
 	}
@@ -117,33 +112,35 @@ type treeNode struct {
 }
 
 type session struct {
-	mu               sync.Mutex
-	env              fe.Env
-	cols             int
-	rows             int
-	ttyFD            uintptr
-	closed           bool
-	suspended        bool
-	watchSizes       bool
-	stopResize       func()
-	animStop         chan struct{}
-	now              func() time.Time
-	state            atelierState
-	otherStatuses    []string
-	autoCollapsed    bool
-	scrollOffset     int
-	maxScroll        int
-	detailsExpanded  bool
-	resizing         bool
-	resizeStartWidth int
-	draggingDivider  bool
-	sidebarOverride  int
-	lastFooter       *fe.Footer
-	lastEditor       *fe.Editor
-	mainNodes        []treeNode
-	dockNodes        []treeNode
-	overlays         []treeNode
-	prevLines        []string
+	mu                sync.Mutex
+	env               fe.Env
+	cols              int
+	rows              int
+	ttyFD             uintptr
+	closed            bool
+	suspended         bool
+	watchSizes        bool
+	stopResize        func()
+	animStop          chan struct{}
+	now               func() time.Time
+	state             atelierState
+	seenAtelierState  bool
+	otherStatuses     []string
+	autoCollapsed     bool
+	scrollOffset      int
+	maxScroll         int
+	prevTranscriptLen int
+	detailsExpanded   bool
+	resizing          bool
+	resizeStartWidth  int
+	draggingDivider   bool
+	sidebarOverride   int
+	lastFooter        *fe.Footer
+	lastEditor        *fe.Editor
+	mainNodes         []treeNode
+	dockNodes         []treeNode
+	overlays          []treeNode
+	prevLines         []string
 }
 
 func (s *session) runAnimationLoop(stop <-chan struct{}) {
@@ -170,13 +167,16 @@ func (s *session) runAnimationLoop(stop <-chan struct{}) {
 }
 
 func (s *session) shouldAnimateLocked() bool {
+	if !s.state.Enabled {
+		return false
+	}
 	if s.state.Activity == "working" {
 		return true
 	}
 	if s.state.RunActivity.SettledAtMs > 0 {
 		nowMs := s.now().UnixMilli()
 		elapsed := nowMs - s.state.RunActivity.SettledAtMs
-		if elapsed >= 0 && elapsed <= 3000 {
+		if elapsed >= 0 && elapsed < completionGlowMs+workingAnimIntervalMs {
 			return true
 		}
 	}
@@ -206,9 +206,23 @@ func (s *session) Screen() (fe.Screen, bool) {
 
 func (s *session) InputReady() {}
 
+func (s *session) refreshTerminalSizeLocked() bool {
+	if !s.watchSizes {
+		return false
+	}
+	if c, r, ok := queryTerminalSize(s.ttyFD); ok && (c != s.cols || r != s.rows) {
+		s.cols = c
+		s.rows = r
+		s.prevLines = nil
+		return true
+	}
+	return false
+}
+
 func (s *session) Columns() (main, dock int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.refreshTerminalSizeLocked()
 	sideW, _ := s.effectiveSidebarWidthLocked(s.cols)
 	mainW := s.cols - sideW
 	if mainW < 20 {
@@ -219,7 +233,7 @@ func (s *session) Columns() (main, dock int) {
 
 func (s *session) HandleInput(data string) bool {
 	s.mu.Lock()
-	hasOverlay := len(s.overlays) > 0
+	hasOverlay := s.hasKeyCapturingOverlayLocked()
 	hasDockModal := s.hasDockModalLocked()
 	sendable := s.editorSendableLocked()
 	resizing := s.resizing
@@ -275,7 +289,7 @@ func (s *session) HandleInput(data string) bool {
 	}
 
 	// Ctrl+E toggles expanded tool outputs / diffs / thoughts in transcript.
-	if data == "\x05" {
+	if matchesShortcut(data, "ctrl+e") {
 		s.mu.Lock()
 		s.detailsExpanded = !s.detailsExpanded
 		s.prevLines = nil
@@ -308,7 +322,7 @@ func (s *session) HandleInput(data string) bool {
 			sideW, _ := s.effectiveSidebarWidthLocked(cols)
 			dividerX := cols - sideW + 1
 			if !ev.release && !ev.motion {
-				if ev.y == rows && ev.x >= cols-4 && sendable && s.env.Send != nil {
+				if s.state.Enabled && s.state.Config.ShowFooter && ev.y == rows && ev.x >= cols-4 && sendable && s.env.Send != nil {
 					s.mu.Unlock()
 					s.env.Send("/atelier")
 					return true
@@ -326,6 +340,7 @@ func (s *session) HandleInput(data string) bool {
 			}
 			s.mu.Unlock()
 		}
+		return true
 	}
 
 	// Transcript scrolling: PgUp / PgDn / Shift+Up / Shift+Down / X10 mouse wheel.
@@ -438,6 +453,8 @@ func (s *session) handleResizeInput(data string) bool {
 		if ev.release {
 			wasDragging := s.draggingDivider
 			finalW := s.sidebarOverride
+			startW := s.resizeStartWidth
+			sendable := s.editorSendableLocked()
 			s.draggingDivider = false
 			if wasDragging {
 				s.resizing = false
@@ -446,7 +463,7 @@ func (s *session) handleResizeInput(data string) bool {
 				_ = s.paintLocked()
 			}
 			s.mu.Unlock()
-			if wasDragging && finalW >= minSidebarCols && s.env.Send != nil {
+			if wasDragging && finalW >= minSidebarCols && finalW != startW && sendable && s.env.Send != nil {
 				s.env.Send(fmt.Sprintf("/atelier sidebar width %d", finalW))
 			}
 			return true
@@ -659,9 +676,9 @@ func parseSgrMouseEvent(data string) (sgrMouseEvent, bool) {
 		release: last == 'm',
 	}
 	if (cb & 64) != 0 {
-		if (cb & 1) == 0 {
+		if (cb & 3) == 0 {
 			ev.wheelDelta = 3
-		} else {
+		} else if (cb & 3) == 1 {
 			ev.wheelDelta = -3
 		}
 	}
@@ -723,8 +740,26 @@ func (s *session) hasDockModalLocked() bool {
 	return false
 }
 
+func (s *session) hasCapturingOverlayLocked() bool {
+	for _, item := range s.overlays {
+		if ov, ok := item.node.(fe.Overlay); ok && !ov.NonCapturing && !ov.Fullscreen {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *session) hasKeyCapturingOverlayLocked() bool {
+	for _, item := range s.overlays {
+		if ov, ok := item.node.(fe.Overlay); ok && !ov.NonCapturing {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *session) editorSendableLocked() bool {
-	if len(s.overlays) > 0 {
+	if s.hasKeyCapturingOverlayLocked() {
 		return false
 	}
 	for _, n := range s.dockNodes {
@@ -738,7 +773,7 @@ func (s *session) editorSendableLocked() bool {
 func (s *session) Suspend() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.suspended {
+	if s.closed || s.suspended {
 		return
 	}
 	s.suspended = true
@@ -748,7 +783,7 @@ func (s *session) Suspend() {
 func (s *session) Resume() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.suspended {
+	if s.closed || !s.suspended {
 		return
 	}
 	s.suspended = false
@@ -772,7 +807,9 @@ func (s *session) Close() error {
 		s.stopResize()
 		s.stopResize = nil
 	}
-	s.leaveAltScreenLocked()
+	if !s.suspended {
+		s.leaveAltScreenLocked()
+	}
 	return nil
 }
 
@@ -782,15 +819,9 @@ func (s *session) Apply(frame fe.Frame) error {
 	if s.closed {
 		return nil
 	}
-	if s.watchSizes {
-		if c, r, ok := queryTerminalSize(s.ttyFD); ok && (c != s.cols || r != s.rows) {
-			s.cols = c
-			s.rows = r
-			s.prevLines = nil
-		}
-	}
+	s.refreshTerminalSizeLocked()
 	for _, op := range frame.Ops {
-		if op.Region == fe.RegionMain && op.Kind == fe.Insert {
+		if op.Region == fe.RegionMain && op.Kind == fe.Insert && op.Index >= len(s.mainNodes) {
 			if md, ok := op.Node.(fe.MarkdownText); ok && md.Role == fe.RoleUser {
 				s.scrollOffset = 0
 			}
@@ -802,7 +833,17 @@ func (s *session) Apply(frame fe.Frame) error {
 		prevW := s.state.Config.SidebarWidth
 		prevMode := s.state.SidebarMode
 		prevVisible := s.state.SidebarVisible
-		s.state, s.otherStatuses = extractAtelierState(footer.ExtensionStatuses, s.state)
+		var found bool
+		s.state, s.otherStatuses, found = extractAtelierState(footer.ExtensionStatuses, s.state)
+		if found {
+			s.seenAtelierState = true
+		} else if s.seenAtelierState {
+			s.state.Enabled = false
+			s.state.SidebarVisible = false
+			s.state.Activity = "ready"
+			s.state.RunActivity = runActivitySnap{}
+			s.state.Prefill = nil
+		}
 		if s.state.SidebarMode != prevMode || s.state.SidebarVisible != prevVisible {
 			s.autoCollapsed = false
 			if s.resizing || s.draggingDivider {
@@ -894,13 +935,23 @@ func (s *session) hasWorkingLocked() (fe.Working, bool) {
 
 func (s *session) enterAltScreenLocked() {
 	if s.env.Out != nil {
-		_, _ = io.WriteString(s.env.Out, "\x1b[?1049h\x1b[?1002h\x1b[?1006h\x1b[?25l\x1b[2J\x1b[H")
+		seq := "\x1b[?1049h\x1b[?7l"
+		if !noMouseEnabled() {
+			seq += "\x1b[?1002h\x1b[?1006h"
+		}
+		seq += "\x1b[?25l\x1b[2J\x1b[H"
+		_, _ = io.WriteString(s.env.Out, seq)
 	}
 }
 
 func (s *session) leaveAltScreenLocked() {
 	if s.env.Out != nil {
-		_, _ = io.WriteString(s.env.Out, "\x1b[?1006l\x1b[?1002l\x1b[?25h\x1b[?1049l")
+		seq := ""
+		if !noMouseEnabled() {
+			seq += "\x1b[?1006l\x1b[?1002l"
+		}
+		seq += "\x1b[?7h\x1b[?25h\x1b[?1049l"
+		_, _ = io.WriteString(s.env.Out, seq)
 	}
 }
 
@@ -941,11 +992,11 @@ func (s *session) renderScreenLocked() []string {
 	}
 
 	// Dock lines (editor / selector / settings / working indicator).
-	dockLines := s.renderDockLocked(mainW, footer, workingNode, isWorking)
 	maxDock := rows / 2
 	if maxDock < 4 {
 		maxDock = 4
 	}
+	dockLines := s.renderDockLocked(mainW, maxDock, footer, workingNode, isWorking)
 	if len(dockLines) > maxDock {
 		dockLines = dockLines[len(dockLines)-maxDock:]
 	}
@@ -956,7 +1007,16 @@ func (s *session) renderScreenLocked() []string {
 	}
 
 	allTranscript := s.renderMainLocked(mainW)
-	s.maxScroll = len(allTranscript) - transcriptBudget
+	if s.scrollOffset > 0 && len(allTranscript) > s.prevTranscriptLen {
+		s.scrollOffset += len(allTranscript) - s.prevTranscriptLen
+	}
+	s.prevTranscriptLen = len(allTranscript)
+
+	if len(allTranscript) > transcriptBudget && transcriptBudget >= 2 {
+		s.maxScroll = len(allTranscript) - (transcriptBudget - 1)
+	} else {
+		s.maxScroll = len(allTranscript) - transcriptBudget
+	}
 	if s.maxScroll < 0 {
 		s.maxScroll = 0
 	}
@@ -1028,6 +1088,15 @@ func (s *session) renderScreenLocked() []string {
 	if len(s.overlays) > 0 {
 		s.compositeOverlayLocked(screen, cols, rows)
 	}
+	// Clip emitted screen to actual terminal dimensions when terminal is tiny.
+	if s.rows > 0 && len(screen) > s.rows {
+		screen = screen[:s.rows]
+	}
+	if s.cols > 0 && s.cols < cols {
+		for i := range screen {
+			screen[i] = truncateANSI(screen[i], s.cols)
+		}
+	}
 	return screen
 }
 
@@ -1042,12 +1111,17 @@ func (s *session) renderMainLocked(width int) []string {
 			}
 		case fe.MarkdownText:
 			if n.Role == fe.RoleUser {
-				clean := SanitizeTerminalText(n.Text)
-				for idx, wl := range wrapPlain(clean, max(4, width-3)) {
-					if idx == 0 {
-						lines = append(lines, " "+paintBold(roleAccent, "❯ ")+paint(rolePrimary, wl))
-					} else {
-						lines = append(lines, "   "+paint(rolePrimary, wl))
+				rawLines := strings.Split(strings.ReplaceAll(n.Text, "\r\n", "\n"), "\n")
+				first := true
+				for _, rl := range rawLines {
+					clean := SanitizeTerminalText(rl)
+					for _, wl := range wrapPlain(clean, max(4, width-3)) {
+						if first {
+							lines = append(lines, " "+paintBold(roleAccent, "❯ ")+paint(rolePrimary, wl))
+							first = false
+						} else {
+							lines = append(lines, "   "+paint(rolePrimary, wl))
+						}
 					}
 				}
 				lines = append(lines, "")
@@ -1116,7 +1190,11 @@ func (s *session) renderMainLocked(width int) []string {
 			case fe.ToastError:
 				r = roleError
 			}
-			lines = append(lines, paint(r, SanitizeTerminalText(n.Text)))
+			for _, rl := range strings.Split(strings.ReplaceAll(n.Text, "\r\n", "\n"), "\n") {
+				for _, wl := range wrapPlain(SanitizeTerminalText(rl), max(4, width)) {
+					lines = append(lines, paint(r, wl))
+				}
+			}
 		}
 	}
 	return lines
@@ -1162,7 +1240,33 @@ func (s *session) renderToolCardLocked(n fe.ToolCard, width int) []string {
 	return out
 }
 
-func (s *session) renderDockLocked(width int, footer *fe.Footer, working fe.Working, hasWorking bool) []string {
+func (s *session) renderEditorBoxLocked(n fe.Editor, width, editorMaxRows int, thinkingLevel string, hasWorking bool, headerFn func(int) string) []string {
+	borderRole := composerBorderRole(thinkingLevel, hasWorking || s.state.Activity == "working")
+	innerW := max(4, width-editorFrameChrome)
+	var body []string
+	aboveCount, belowCount := 0, 0
+	if n.Text == "" {
+		ph := SanitizeTerminalText(n.Placeholder)
+		if ph == "" {
+			ph = "Ask anything... (/atelier or F6)"
+		}
+		body = []string{paint(roleAccent, "❯ ") + paintFgBg(cursorFg, cursorBg, " ") + paint(roleDim, truncatePlain(ph, max(4, innerW-3)))}
+	} else {
+		edLines, above, below := renderEditorWithCursor(n.Text, n.Cursor, max(4, innerW-2), editorMaxRows)
+		aboveCount, belowCount = above, below
+		body = make([]string, 0, len(edLines))
+		for i, l := range edLines {
+			lead := "  "
+			if i == 0 {
+				lead = paint(roleAccent, "❯ ")
+			}
+			body = append(body, lead+l)
+		}
+	}
+	return renderComposerBox(body, width, borderRole, headerFn, aboveCount, belowCount)
+}
+
+func (s *session) renderDockLocked(width, maxDock int, footer *fe.Footer, working fe.Working, hasWorking bool) []string {
 	var lines []string
 	if hasWorking {
 		msg := SanitizeTerminalText(working.Message)
@@ -1178,7 +1282,7 @@ func (s *session) renderDockLocked(width int, footer *fe.Footer, working fe.Work
 	var headerFn func(int) string
 	if s.state.Enabled && s.state.Config.ShowFooter {
 		headerFn = func(availW int) string {
-			return renderHeaderRail(availW, s.state, footer, s.now())
+			return renderHeaderRail(availW, s.state, footer, s.otherStatuses, s.now())
 		}
 	}
 	editorMaxRows := max(6, s.rows/3)
@@ -1190,69 +1294,19 @@ func (s *session) renderDockLocked(width int, footer *fe.Footer, working fe.Work
 			hasEditor = true
 		}
 	}
+	captured := !hasEditor && s.hasCapturingOverlayLocked()
 	for _, item := range s.dockNodes {
 		switch n := item.node.(type) {
 		case fe.Editor:
-			borderRole := composerBorderRole(thinkingLevel, hasWorking || s.state.Activity == "working")
-			innerW := max(4, width-editorFrameChrome)
-			var body []string
-			aboveCount, belowCount := 0, 0
-			if n.Text == "" {
-				ph := SanitizeTerminalText(n.Placeholder)
-				if ph == "" {
-					ph = "Ask anything... (/atelier or F6)"
-				}
-				body = []string{paint(roleAccent, "❯ ") + paintFgBg(cursorFg, cursorBg, " ") + paint(roleDim, truncatePlain(ph, max(4, innerW-3)))}
-			} else {
-				edLines, above, below := renderEditorWithCursor(n.Text, n.Cursor, max(4, innerW-2), editorMaxRows)
-				aboveCount, belowCount = above, below
-				body = make([]string, 0, len(edLines))
-				for i, l := range edLines {
-					lead := "  "
-					if i == 0 {
-						lead = paint(roleAccent, "❯ ")
-					}
-					body = append(body, lead+l)
-				}
-			}
-			lines = append(lines, renderComposerBox(body, width, borderRole, headerFn, aboveCount, belowCount)...)
+			lines = append(lines, s.renderEditorBoxLocked(n, width, editorMaxRows, thinkingLevel, hasWorking, headerFn)...)
 		case fe.Selector:
-			var body []string
-			for _, it := range n.Items {
-				prefix := "  "
-				fg := paletteRGB[rolePrimary]
-				bg := modalBg
-				if it.ID == n.Selected {
-					prefix = paint(roleAccent, "▸ ")
-					fg = paletteRGB[roleAccent]
-					bg = modalSelBg
-				}
-				label := prefix + paintFgBg(fg, bg, truncatePlain(SanitizeTerminalText(it.Label), max(4, width-6)))
-				body = append(body, padRightBg(label, bg, max(4, width-2)))
-			}
-			lines = append(lines, renderFramedModal(n.Title, body, width)...)
+			lines = append(lines, renderSelectorModal(n, width, maxDock)...)
 		case fe.Settings:
-			var body []string
-			for _, it := range n.Items {
-				prefix := "  "
-				bg := modalBg
-				if it.ID == n.Selected {
-					prefix = paint(roleAccent, "▸ ")
-					bg = modalSelBg
-				}
-				row := splitRowANSI(
-					prefix+paint(rolePrimary, SanitizeTerminalText(it.Label)),
-					paintBold(roleAccent, SanitizeTerminalText(it.Value))+" ",
-					max(4, width-2),
-				)
-				body = append(body, padRightBg(row, bg, max(4, width-2)))
-			}
-			lines = append(lines, renderFramedModal("Settings", body, width)...)
+			lines = append(lines, renderSettingsModal(n, width, maxDock)...)
 		case fe.Lines:
-			// When PiG captures the dock into a raw fe.Lines blob (e.g. while a ctx.Custom
-			// overlay is open), skip the raw stock editor/footer/atelier-state lines and
-			// keep rendering Atelier's cached rounded composer box cleanly underneath.
-			if !hasEditor && s.lastEditor != nil && s.state.Enabled {
+			// Only skip raw dock lines when a capturing overlay replaced the editor
+			// and we are rendering Atelier's cached composer underneath.
+			if captured && s.lastEditor != nil && s.state.Enabled {
 				continue
 			}
 			for _, l := range n.Lines {
@@ -1265,72 +1319,247 @@ func (s *session) renderDockLocked(width int, footer *fe.Footer, working fe.Work
 			}
 		}
 	}
-	if !hasEditor && s.lastEditor != nil && s.state.Enabled {
-		n := *s.lastEditor
-		borderRole := composerBorderRole(thinkingLevel, hasWorking || s.state.Activity == "working")
-		innerW := max(4, width-editorFrameChrome)
-		var body []string
-		aboveCount, belowCount := 0, 0
-		if n.Text == "" {
-			ph := SanitizeTerminalText(n.Placeholder)
-			if ph == "" {
-				ph = "Ask anything... (/atelier or F6)"
-			}
-			body = []string{paint(roleAccent, "❯ ") + paintFgBg(cursorFg, cursorBg, " ") + paint(roleDim, truncatePlain(ph, max(4, innerW-3)))}
-		} else {
-			edLines, above, below := renderEditorWithCursor(n.Text, n.Cursor, max(4, innerW-2), editorMaxRows)
-			aboveCount, belowCount = above, below
-			body = make([]string, 0, len(edLines))
-			for i, l := range edLines {
-				lead := "  "
-				if i == 0 {
-					lead = paint(roleAccent, "❯ ")
-				}
-				body = append(body, lead+l)
-			}
-		}
-		lines = append(lines, renderComposerBox(body, width, borderRole, headerFn, aboveCount, belowCount)...)
+	if captured && s.lastEditor != nil && s.state.Enabled {
+		lines = append(lines, s.renderEditorBoxLocked(*s.lastEditor, width, editorMaxRows, thinkingLevel, hasWorking, headerFn)...)
 	}
 	return lines
 }
 
+func windowRange(total, selIdx, visible int) (start, end int) {
+	if total <= visible {
+		return 0, total
+	}
+	if selIdx < 0 {
+		selIdx = 0
+	}
+	if selIdx >= total {
+		selIdx = total - 1
+	}
+	start = selIdx - visible/2
+	if start < 0 {
+		start = 0
+	}
+	if start+visible > total {
+		start = total - visible
+	}
+	return start, start + visible
+}
+
+func renderSelectorModal(n fe.Selector, width, maxDock int) []string {
+	innerW := max(4, width-2)
+	var body []string
+
+	if len(n.Tabs) > 0 {
+		var tb strings.Builder
+		for i, tab := range n.Tabs {
+			if i > 0 {
+				tb.WriteString(paintFgBg(paletteRGB[roleDim], modalBg, " │ "))
+			}
+			lbl := SanitizeTerminalText(tab.Label)
+			if tab.ID == n.Tab {
+				tb.WriteString(paintBold(roleAccent, "["+lbl+"]"))
+			} else {
+				tb.WriteString(paintFgBg(paletteRGB[roleMuted], modalBg, lbl))
+			}
+		}
+		body = append(body, padRightBg(" "+tb.String(), modalBg, innerW))
+	}
+	if n.Description != "" {
+		for _, rl := range strings.Split(strings.ReplaceAll(n.Description, "\r\n", "\n"), "\n") {
+			for _, wl := range wrapPlain(SanitizeTerminalText(rl), max(4, innerW-2)) {
+				body = append(body, padRightBg(" "+paintFgBg(paletteRGB[roleMuted], modalBg, wl), modalBg, innerW))
+			}
+		}
+	}
+	if n.Searchable || n.Query != "" {
+		qText := SanitizeTerminalText(n.Query)
+		var qRow string
+		if qText == "" {
+			qRow = " " + paintFgBg(paletteRGB[roleAccent], modalBg, "/ ") + paintFgBg(paletteRGB[roleDim], modalBg, "type to filter…")
+		} else {
+			qRow = " " + paintFgBg(paletteRGB[roleAccent], modalBg, "/ ") + paintFgBg(paletteRGB[rolePrimary], modalBg, truncatePlain(qText, max(4, innerW-4)))
+		}
+		body = append(body, padRightBg(qRow, modalBg, innerW))
+	}
+	if n.Loading {
+		body = append(body, padRightBg(" "+paintFgBg(paletteRGB[roleWorking], modalBg, "◐ Loading…"), modalBg, innerW))
+	}
+
+	selIdx := 0
+	for i, it := range n.Items {
+		if it.ID == n.Selected {
+			selIdx = i
+			break
+		}
+	}
+	visible := max(3, maxDock-4)
+	start, end := windowRange(len(n.Items), selIdx, visible)
+	if start > 0 {
+		body = append(body, padRightBg("  "+paintFgBg(paletteRGB[roleDim], modalBg, fmt.Sprintf("↑ %d more", start)), modalBg, innerW))
+	}
+	for _, it := range n.Items[start:end] {
+		prefix := "  "
+		fg := paletteRGB[rolePrimary]
+		bg := modalBg
+		if it.ID == n.Selected {
+			prefix = paintFgBg(paletteRGB[roleAccent], modalSelBg, "▸ ")
+			fg = paletteRGB[roleAccent]
+			bg = modalSelBg
+		}
+		indent := ""
+		if it.Depth > 0 {
+			depth := it.Depth
+			if depth > 6 {
+				depth = 6
+			}
+			indent = strings.Repeat("  ", depth)
+		}
+		check := ""
+		if it.Checked {
+			check = paintFgBg(paletteRGB[roleSuccess], bg, "✓ ")
+		}
+		left := prefix + paintFgBg(fg, bg, indent) + check + paintFgBg(fg, bg, SanitizeTerminalText(it.Label))
+		if it.Detail != "" {
+			detail := paintFgBg(paletteRGB[roleMuted], bg, " "+SanitizeTerminalText(it.Detail))
+			left = splitRowANSI(left, detail+" ", innerW)
+		}
+		body = append(body, padRightBg(left, bg, innerW))
+	}
+	if end < len(n.Items) {
+		body = append(body, padRightBg("  "+paintFgBg(paletteRGB[roleDim], modalBg, fmt.Sprintf("↓ %d more", len(n.Items)-end)), modalBg, innerW))
+	}
+	if n.Status != "" {
+		body = append(body, padRightBg(" "+paintFgBg(paletteRGB[roleMuted], modalBg, truncatePlain(SanitizeTerminalText(n.Status), max(4, innerW-2))), modalBg, innerW))
+	}
+	if n.Confirm != "" {
+		body = append(body, padRightBg(" "+paintFgBg(paletteRGB[roleWarning], modalBg, "⚠ "+truncatePlain(SanitizeTerminalText(n.Confirm), max(4, innerW-4))), modalBg, innerW))
+	}
+	return renderFramedModal(n.Title, body, width)
+}
+
+func renderSettingsModal(n fe.Settings, width, maxDock int) []string {
+	innerW := max(4, width-2)
+	var body []string
+
+	if n.Searchable || n.Query != "" {
+		qText := SanitizeTerminalText(n.Query)
+		var qRow string
+		if qText == "" {
+			qRow = " " + paintFgBg(paletteRGB[roleAccent], modalBg, "/ ") + paintFgBg(paletteRGB[roleDim], modalBg, "type to filter…")
+		} else {
+			qRow = " " + paintFgBg(paletteRGB[roleAccent], modalBg, "/ ") + paintFgBg(paletteRGB[rolePrimary], modalBg, truncatePlain(qText, max(4, innerW-4)))
+		}
+		body = append(body, padRightBg(qRow, modalBg, innerW))
+	}
+
+	selIdx := 0
+	selDesc := ""
+	for i, it := range n.Items {
+		if it.ID == n.Selected {
+			selIdx = i
+			selDesc = it.Description
+			break
+		}
+	}
+	visible := max(3, maxDock-4)
+	start, end := windowRange(len(n.Items), selIdx, visible)
+	if start > 0 {
+		body = append(body, padRightBg("  "+paintFgBg(paletteRGB[roleDim], modalBg, fmt.Sprintf("↑ %d more", start)), modalBg, innerW))
+	}
+	for _, it := range n.Items[start:end] {
+		prefix := "  "
+		bg := modalBg
+		if it.ID == n.Selected {
+			prefix = paintFgBg(paletteRGB[roleAccent], modalSelBg, "▸ ")
+			bg = modalSelBg
+		}
+		val := SanitizeTerminalText(it.Value)
+		if it.Submenu {
+			if val != "" {
+				val += " ›"
+			} else {
+				val = "›"
+			}
+		}
+		row := splitRowANSI(
+			prefix+paintFgBg(paletteRGB[rolePrimary], bg, SanitizeTerminalText(it.Label)),
+			paintBold(roleAccent, val)+" ",
+			innerW,
+		)
+		body = append(body, padRightBg(row, bg, innerW))
+	}
+	if end < len(n.Items) {
+		body = append(body, padRightBg("  "+paintFgBg(paletteRGB[roleDim], modalBg, fmt.Sprintf("↓ %d more", len(n.Items)-end)), modalBg, innerW))
+	}
+	if selDesc != "" {
+		body = append(body, padRightBg(" "+paintFgBg(paletteRGB[roleMuted], modalBg, truncatePlain(SanitizeTerminalText(selDesc), max(4, innerW-2))), modalBg, innerW))
+	}
+	return renderFramedModal("Settings", body, width)
+}
+
 func (s *session) compositeOverlayLocked(screen []string, cols, rows int) {
-	top := s.overlays[len(s.overlays)-1]
-	ov, ok := top.node.(fe.Overlay)
-	if !ok || len(ov.Lines) == 0 {
-		return
-	}
-	if ov.Fullscreen {
-		for r := 0; r < rows && r < len(ov.Lines); r++ {
-			screen[r] = padRightANSI(SanitizeHostSGR(ov.Lines[r]), cols)
+	for _, item := range s.overlays {
+		ov, ok := item.node.(fe.Overlay)
+		if !ok || len(ov.Lines) == 0 {
+			continue
 		}
-		return
-	}
-	ovH := len(ov.Lines)
-	if ovH > rows {
-		ovH = rows
-	}
-	maxW := 0
-	cleanLines := make([]string, ovH)
-	for i := range ovH {
-		cleanLines[i] = SanitizeHostSGR(ov.Lines[i])
-		if w := visibleWidth(cleanLines[i]); w > maxW {
-			maxW = w
+		if ov.Fullscreen {
+			for r := 0; r < rows && r < len(ov.Lines); r++ {
+				screen[r] = padRightANSI(SanitizeHostSGR(ov.Lines[r]), cols)
+			}
+			continue
 		}
-	}
-	if maxW > cols {
-		maxW = cols
-	}
-	startRow := (rows - ovH) / 2
-	startCol := (cols - maxW) / 2
-	if startCol < 0 {
-		startCol = 0
-	}
-	for i := range ovH {
-		r := startRow + i
-		if r >= 0 && r < rows {
-			ovLine := padRightANSI(truncateANSI(cleanLines[i], maxW), maxW)
-			screen[r] = spliceOverlayANSI(screen[r], ovLine, startCol, maxW, cols)
+		ovH := len(ov.Lines)
+		if ovH > rows {
+			ovH = rows
+		}
+		maxW := 0
+		cleanLines := make([]string, ovH)
+		for i := range ovH {
+			cleanLines[i] = SanitizeHostSGR(ov.Lines[i])
+			if w := visibleWidth(cleanLines[i]); w > maxW {
+				maxW = w
+			}
+		}
+		if maxW > cols {
+			maxW = cols
+		}
+		startRow := (rows - ovH) / 2
+		startCol := (cols - maxW) / 2
+		switch strings.ToLower(strings.TrimSpace(ov.Anchor)) {
+		case "top", "top-center":
+			startRow = 0
+		case "bottom", "bottom-center":
+			startRow = rows - ovH
+		case "left", "left-center":
+			startCol = 0
+		case "right", "right-center":
+			startCol = cols - maxW
+		case "top-left":
+			startRow = 0
+			startCol = 0
+		case "top-right":
+			startRow = 0
+			startCol = cols - maxW
+		case "bottom-left":
+			startRow = rows - ovH
+			startCol = 0
+		case "bottom-right":
+			startRow = rows - ovH
+			startCol = cols - maxW
+		}
+		if startRow < 0 {
+			startRow = 0
+		}
+		if startCol < 0 {
+			startCol = 0
+		}
+		for i := range ovH {
+			r := startRow + i
+			if r >= 0 && r < rows {
+				ovLine := padRightANSI(truncateANSI(cleanLines[i], maxW), maxW)
+				screen[r] = spliceOverlayANSI(screen[r], ovLine, startCol, maxW, cols)
+			}
 		}
 	}
 }
@@ -1426,15 +1655,22 @@ func (s *session) paintLocked() error {
 	}
 	lines := s.renderScreenLocked()
 	var buf strings.Builder
-	buf.WriteString("\x1b[?2026h")
+	changed := false
 	for i, line := range lines {
 		if i < len(s.prevLines) && s.prevLines[i] == line {
 			continue
 		}
-		fmt.Fprintf(&buf, "\x1b[%d;1H\x1b[2K%s", i+1, line)
+		if !changed {
+			buf.WriteString("\x1b[?2026h")
+			changed = true
+		}
+		fmt.Fprintf(&buf, "\x1b[%d;1H\x1b[2K%s\x1b[0m", i+1, line)
+	}
+	s.prevLines = lines
+	if !changed {
+		return nil
 	}
 	buf.WriteString("\x1b[?2026l")
-	s.prevLines = lines
 	_, err := io.WriteString(s.env.Out, buf.String())
 	return err
 }

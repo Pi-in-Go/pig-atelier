@@ -284,6 +284,9 @@ func (c atelierConfig) sidebarStyleOrDefault() string {
 // Color helpers that extend sanitize_palette.go with chartPink while preserving
 // full compatibility with paletteRGB.
 func paintColor(r role, text string) string {
+	if noColorEnabled() {
+		return text
+	}
 	if r == roleChartPink {
 		return fmt.Sprintf("\x1b[38;2;%d;%d;%dm%s\x1b[39m", chartPinkRGB.r, chartPinkRGB.g, chartPinkRGB.b, text)
 	}
@@ -291,6 +294,9 @@ func paintColor(r role, text string) string {
 }
 
 func paintColorBold(r role, text string) string {
+	if noColorEnabled() {
+		return "\x1b[1m" + text + "\x1b[22m"
+	}
 	if r == roleChartPink {
 		return fmt.Sprintf("\x1b[1;38;2;%d;%d;%dm%s\x1b[22;39m", chartPinkRGB.r, chartPinkRGB.g, chartPinkRGB.b, text)
 	}
@@ -298,6 +304,9 @@ func paintColorBold(r role, text string) string {
 }
 
 func paintColorTint(r role, text string, strength float64) string {
+	if noColorEnabled() {
+		return text
+	}
 	if r == roleChartPink {
 		mix := func(a, b uint8) uint8 {
 			v := float64(a) + (float64(b)-float64(a))*strength
@@ -321,8 +330,9 @@ func paintColorTint(r role, text string, strength float64) string {
 
 // extractAtelierState scans Footer.ExtensionStatuses for the JSON state payload
 // published by components/pi-atelier and returns the remaining user-visible statuses.
-func extractAtelierState(statuses []string, fallback atelierState) (atelierState, []string) {
-	out := fallback
+func extractAtelierState(statuses []string, prev atelierState) (atelierState, []string, bool) {
+	out := prev
+	found := false
 	var other []string
 	for _, raw := range statuses {
 		clean := SanitizeTerminalText(raw)
@@ -331,14 +341,17 @@ func extractAtelierState(statuses []string, fallback atelierState) (atelierState
 			var parsed atelierState
 			if json.Unmarshal([]byte(payload), &parsed) == nil {
 				out = parsed
-				continue
+				found = true
 			}
+			// Never leak raw atelier-state payloads (even malformed ones) into
+			// user-visible statuses or alert matching.
+			continue
 		}
 		if clean != "" {
 			other = append(other, clean)
 		}
 	}
-	return out, other
+	return out, other, found
 }
 
 // effectiveSidebarWidth returns the actual sidebar column width for a terminal of
@@ -1035,13 +1048,9 @@ func composeFooter(items []footerItem, width int, separator string, flow bool) s
 
 // renderHeaderRail renders the top-of-composer header surface in dual-surface mode
 // (pi, brand, activity, model, thinking, workspace, git, context, statuses).
-func renderHeaderRail(width int, st atelierState, footer *fe.Footer, now time.Time) string {
+func renderHeaderRail(width int, st atelierState, footer *fe.Footer, otherStatuses []string, now time.Time) string {
 	if width <= 0 {
 		return ""
-	}
-	var otherStatuses []string
-	if footer != nil && len(footer.ExtensionStatuses) > 0 {
-		_, otherStatuses = extractAtelierState(footer.ExtensionStatuses, st)
 	}
 	items := buildFooterItems(st, footer, otherStatuses, now)
 	var placed []footerItem

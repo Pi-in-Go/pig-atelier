@@ -280,3 +280,26 @@ func TestSettingsWorkspaceOverlayNavigationToggleAndPersistence(t *testing.T) {
 		t.Fatalf("expected Esc to close workspace, got %+v %v", res, err)
 	}
 }
+
+func TestSettingsWorkspaceDoesNotWipeMalformedConfigAndHandlesSidebarToggle(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), ConfigFileName)
+	broken := "{ not valid json // keep me"
+	if err := os.WriteFile(cfgPath, []byte(broken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rt := NewRuntime(cfgPath, time.Now, nil, nil)
+	ws := NewSettingsWorkspaceOverlay(rt, nil, "general")
+	// Toggle NerdFont in General tab; malformed file must NOT be wiped.
+	_, _ = ws.HandleInput("\r")
+	got, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != broken {
+		t.Fatalf("malformed pi-atelier.json was overwritten! got=%q", string(got))
+	}
+	// SaveUserConfigPatch must return an error on malformed JSON instead of wiping.
+	if err := SaveUserConfigPatch(cfgPath, map[string]any{"nerdFont": true}); err == nil {
+		t.Fatal("expected SaveUserConfigPatch to fail on malformed JSON")
+	}
+}

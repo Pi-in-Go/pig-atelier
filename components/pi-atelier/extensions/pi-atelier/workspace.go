@@ -1,17 +1,15 @@
 package piatelier
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/MichaelKinsy/PiG/extensions/sdk/tui"
 )
 
 // workspaceTab identifies one of the 4 tabs in Pi Atelier's Settings Workspace
@@ -390,9 +388,6 @@ func (w *SettingsWorkspaceOverlay) applyDraftToRuntime() {
 	if w.onChange != nil {
 		w.onChange()
 	}
-	if w.invalidate != nil {
-		w.invalidate()
-	}
 }
 
 func (w *SettingsWorkspaceOverlay) pushUndo() {
@@ -407,17 +402,19 @@ func (w *SettingsWorkspaceOverlay) canOpenFields(seg SegmentID) bool {
 }
 
 func (w *SettingsWorkspaceOverlay) HandleInput(data string) (sdk.RemoteComponentResult, error) {
-	isEsc := data == "\x1b" || data == "\x1b[27u" || data == "q" || data == "Q"
+	if tui.IsKeyRelease(data) {
+		return sdk.RemoteComponentResult{}, nil
+	}
+	isEsc := tui.MatchesKey(data, tui.Key.Escape) || data == "q" || data == "Q"
 	if !isEsc {
 		w.discardArmed = false
 	}
 
-	switch data {
-	case "\x1b", "\x1b[27u", "q", "Q":
+	switch {
+	case isEsc:
 		if w.isDirty() && !w.discardArmed {
 			w.discardArmed = true
 			w.setFeedback("Unsaved changes — press s to save or Esc again to discard", "warning")
-			w.triggerInvalidate()
 			return sdk.RemoteComponentResult{}, nil
 		}
 		if w.isDirty() {
@@ -429,36 +426,38 @@ func (w *SettingsWorkspaceOverlay) HandleInput(data string) (sdk.RemoteComponent
 		}
 		return sdk.RemoteComponentResult{Done: true, Value: "closed"}, nil
 
-	case "\t", "\x1b[9u":
-		w.tab = (w.tab + 1) % tabCount
-		w.feedback = nil
-		w.triggerInvalidate()
-		return sdk.RemoteComponentResult{}, nil
-
-	case "\x1b[Z":
+	case tui.MatchesKey(data, tui.Key.Shift(tui.Key.Tab)):
 		w.tab = (w.tab + tabCount - 1) % tabCount
 		w.feedback = nil
-		w.triggerInvalidate()
 		return sdk.RemoteComponentResult{}, nil
 
-	case "1":
+	case tui.MatchesKey(data, tui.Key.Tab):
+		w.tab = (w.tab + 1) % tabCount
+		w.feedback = nil
+		return sdk.RemoteComponentResult{}, nil
+
+	case data == "1":
 		w.tab, w.feedback = tabGeneral, nil
-		w.triggerInvalidate()
 		return sdk.RemoteComponentResult{}, nil
-	case "2":
+	case data == "2":
 		w.tab, w.feedback = tabRail, nil
-		w.triggerInvalidate()
 		return sdk.RemoteComponentResult{}, nil
-	case "3":
+	case data == "3":
 		w.tab, w.feedback = tabSidebar, nil
-		w.triggerInvalidate()
 		return sdk.RemoteComponentResult{}, nil
-	case "4":
+	case data == "4":
 		w.tab, w.feedback = tabRecap, nil
-		w.triggerInvalidate()
 		return sdk.RemoteComponentResult{}, nil
 
-	case "\x1b[A", "\x1b[1;1A", "k":
+	case tui.MatchesKey(data, tui.Key.Shift(tui.Key.Up)):
+		w.moveSelected(-1)
+		return sdk.RemoteComponentResult{}, nil
+
+	case tui.MatchesKey(data, tui.Key.Shift(tui.Key.Down)):
+		w.moveSelected(1)
+		return sdk.RemoteComponentResult{}, nil
+
+	case tui.MatchesKey(data, tui.Key.Up) || data == "k":
 		rows := w.rowsForTab(w.tab)
 		if len(rows) > 0 {
 			w.clampFocus(w.tab)
@@ -468,53 +467,43 @@ func (w *SettingsWorkspaceOverlay) HandleInput(data string) (sdk.RemoteComponent
 				w.focusByPage[w.tab] = len(rows) - 1
 			}
 			w.feedback = nil
-			w.triggerInvalidate()
 		}
 		return sdk.RemoteComponentResult{}, nil
 
-	case "\x1b[B", "\x1b[1;1B", "j":
+	case tui.MatchesKey(data, tui.Key.Down) || data == "j":
 		rows := w.rowsForTab(w.tab)
 		if len(rows) > 0 {
 			w.clampFocus(w.tab)
 			w.focusByPage[w.tab] = (w.focusByPage[w.tab] + 1) % len(rows)
 			w.feedback = nil
-			w.triggerInvalidate()
 		}
 		return sdk.RemoteComponentResult{}, nil
 
-	case "\x1b[1;2A", "\x1b[1;2a": // Shift+Up
-		w.moveSelected(-1)
-		return sdk.RemoteComponentResult{}, nil
-
-	case "\x1b[1;2B", "\x1b[1;2b": // Shift+Down
-		w.moveSelected(1)
-		return sdk.RemoteComponentResult{}, nil
-
-	case "\x1b[D", "\x1b[1;1D", "h": // Left
+	case tui.MatchesKey(data, tui.Key.Left) || data == "h":
 		w.stepSelected(-1)
 		return sdk.RemoteComponentResult{}, nil
 
-	case "\x1b[C", "\x1b[1;1C", "l": // Right
+	case tui.MatchesKey(data, tui.Key.Right) || data == "l":
 		w.stepSelected(1)
 		return sdk.RemoteComponentResult{}, nil
 
-	case "\r", "\n", " ", "\x1b[13u": // Enter / Space
+	case tui.MatchesKey(data, tui.Key.Enter) || tui.MatchesKey(data, tui.Key.Space):
 		w.activateSelected()
 		return sdk.RemoteComponentResult{}, nil
 
-	case "s", "S":
+	case data == "s" || data == "S":
 		w.saveDraft()
 		return sdk.RemoteComponentResult{}, nil
 
-	case "u", "U":
+	case data == "u" || data == "U":
 		w.undoLast()
 		return sdk.RemoteComponentResult{}, nil
 
-	case "r", "R":
+	case data == "r" || data == "R":
 		w.revertDraft()
 		return sdk.RemoteComponentResult{}, nil
 
-	case "d", "D":
+	case data == "d" || data == "D":
 		if w.tab == tabSidebar {
 			w.resetSidebarPanels()
 		}
@@ -522,12 +511,6 @@ func (w *SettingsWorkspaceOverlay) HandleInput(data string) (sdk.RemoteComponent
 	}
 
 	return sdk.RemoteComponentResult{}, nil
-}
-
-func (w *SettingsWorkspaceOverlay) triggerInvalidate() {
-	if w.invalidate != nil {
-		w.invalidate()
-	}
 }
 
 func (w *SettingsWorkspaceOverlay) stepSelected(dir int) {
@@ -561,13 +544,11 @@ func (w *SettingsWorkspaceOverlay) stepSelected(dir int) {
 			w.feedback = nil
 		}
 		w.focusRow(tabRail, row)
-		w.triggerInvalidate()
 	case wsRowField:
 		if dir < 0 {
 			delete(w.openSegments, row.segID)
 			w.focusRow(tabRail, wsRow{kind: wsRowSegment, segID: row.segID})
 			w.feedback = nil
-			w.triggerInvalidate()
 		}
 	case wsRowRecapModel:
 		if dir < 0 {
@@ -611,19 +592,18 @@ func (w *SettingsWorkspaceOverlay) setRecapModelsOpen(open bool) {
 	} else {
 		w.focusRow(tabRecap, wsRow{kind: wsRowPreference, id: "recap-model"})
 	}
-	w.triggerInvalidate()
 }
 
 func (w *SettingsWorkspaceOverlay) chooseRecapModel(id string) {
 	w.recapModelsOpen = false
 	w.draftCfg.SessionRecapModel = id
 	w.savedCfg.SessionRecapModel = id
-	w.persistPreferencePatch(map[string]any{"sessionRecapModel": id})
 	label := id
 	if label == "" {
 		label = wsSessionModelLabel
 	}
 	w.setFeedback("Recap model: "+label, "info")
+	w.persistPreferencePatch(map[string]any{"sessionRecapModel": id})
 	w.focusRow(tabRecap, wsRow{kind: wsRowPreference, id: "recap-model"})
 	w.applyDraftToRuntime()
 }
@@ -632,8 +612,8 @@ func (w *SettingsWorkspaceOverlay) adjustSidebarWidth(delta int) {
 	next := clampInt(w.draftCfg.SidebarWidth+delta, MinSidebarWidth, MaxSidebarWidth)
 	w.draftCfg.SidebarWidth = next
 	w.savedCfg.SidebarWidth = next
-	w.persistPreferencePatch(map[string]any{"sidebarWidth": next})
 	w.setFeedback(fmt.Sprintf("Sidebar width: %d cols", next), "info")
+	w.persistPreferencePatch(map[string]any{"sidebarWidth": next})
 	w.applyDraftToRuntime()
 }
 
@@ -667,9 +647,9 @@ func (w *SettingsWorkspaceOverlay) togglePreference(id string) {
 	case "sb-width":
 		widths := []int{36, 44, 52, 60}
 		next := widths[0]
-		for i, cw := range widths {
-			if w.draftCfg.SidebarWidth <= cw {
-				next = widths[(i+1)%len(widths)]
+		for _, cw := range widths {
+			if cw > w.draftCfg.SidebarWidth {
+				next = cw
 				break
 			}
 		}
@@ -728,7 +708,7 @@ func (w *SettingsWorkspaceOverlay) persistPreferencePatch(patch map[string]any) 
 	path := w.rt.userConfigPath
 	w.rt.mu.Unlock()
 	if path != "" {
-		if err := saveUserConfigPatch(path, patch); err != nil {
+		if err := SaveUserConfigPatch(path, patch); err != nil {
 			w.setFeedback("Save failed: "+err.Error(), "error")
 		}
 	}
@@ -831,7 +811,6 @@ func (w *SettingsWorkspaceOverlay) toggleSidebarPanel(id string) {
 		}
 		if visibleCount <= 1 {
 			w.setFeedback("Keep at least one sidebar panel shown", "warning")
-			w.triggerInvalidate()
 			return
 		}
 	}
@@ -866,7 +845,6 @@ func (w *SettingsWorkspaceOverlay) moveSelected(delta int) {
 		target := idx + delta
 		if row.segID == SegmentPi || (target >= 0 && target < len(w.draftCfg.SegmentLayout) && w.draftCfg.SegmentLayout[target].ID == SegmentPi) {
 			w.setFeedback("Pi always leads the rail", "warning")
-			w.triggerInvalidate()
 			return
 		}
 		if target < 0 || target >= len(w.draftCfg.SegmentLayout) {
@@ -875,7 +853,6 @@ func (w *SettingsWorkspaceOverlay) moveSelected(delta int) {
 				edge = "last"
 			}
 			w.setFeedback(wsSegmentLabels[row.segID]+" is already "+edge, "warning")
-			w.triggerInvalidate()
 			return
 		}
 		w.pushUndo()
@@ -908,7 +885,6 @@ func (w *SettingsWorkspaceOverlay) moveSelected(delta int) {
 				edge = "last"
 			}
 			w.setFeedback(wsPanelTitle(row.id)+" is already "+edge, "warning")
-			w.triggerInvalidate()
 			return
 		}
 		w.pushUndo()
@@ -924,10 +900,8 @@ func (w *SettingsWorkspaceOverlay) moveSelected(delta int) {
 
 	case wsRowField:
 		w.setFeedback("Fields keep their place in the segment; move the segment instead", "warning")
-		w.triggerInvalidate()
 	default:
 		w.setFeedback("Only rail segments and sidebar panels can be moved", "warning")
-		w.triggerInvalidate()
 	}
 }
 
@@ -944,7 +918,6 @@ func (w *SettingsWorkspaceOverlay) saveDraft() {
 	saveOffered := w.tab == tabRail || w.tab == tabSidebar || w.isDirty()
 	if !saveOffered {
 		w.setFeedback("Nothing to save; the settings on this page save as you change them", "warning")
-		w.triggerInvalidate()
 		return
 	}
 	if w.sidebarDirty {
@@ -957,29 +930,38 @@ func (w *SettingsWorkspaceOverlay) saveDraft() {
 		}
 		if !anyVisible {
 			w.setFeedback("Keep at least one sidebar panel shown", "warning")
-			w.triggerInvalidate()
 			return
 		}
 	}
 
 	patch := make(map[string]any)
-	if w.railDirty || w.tab == tabRail {
+	if w.draftCfg.Preset != w.savedCfg.Preset {
 		patch["preset"] = string(w.draftCfg.Preset)
+	}
+	if w.draftCfg.Density != w.savedCfg.Density {
 		patch["density"] = string(w.draftCfg.Density)
+	}
+	if !segmentLayoutsEqual(w.draftCfg.SegmentLayout, w.savedCfg.SegmentLayout) {
 		patch["segmentLayout"] = w.draftCfg.SegmentLayout
+	}
+	if !slices.Equal(w.draftCfg.HiddenFooterFields, w.savedCfg.HiddenFooterFields) {
 		patch["hiddenFooterFields"] = w.draftCfg.HiddenFooterFields
 	}
-	if w.sidebarDirty || w.tab == tabSidebar {
+	if !sidebarPanelLayoutsEqual(w.draftCfg.SidebarPanelLayout, w.savedCfg.SidebarPanelLayout) {
 		patch["sidebarPanelLayout"] = w.draftCfg.SidebarPanelLayout
+	}
+
+	if len(patch) == 0 {
+		w.setFeedback("Nothing to save", "info")
+		return
 	}
 
 	w.rt.mu.Lock()
 	path := w.rt.userConfigPath
 	w.rt.mu.Unlock()
-	if path != "" && len(patch) > 0 {
-		if err := saveUserConfigPatch(path, patch); err != nil {
+	if path != "" {
+		if err := SaveUserConfigPatch(path, patch); err != nil {
 			w.setFeedback("Save failed: "+err.Error(), "error")
-			w.triggerInvalidate()
 			return
 		}
 	}
@@ -995,7 +977,6 @@ func (w *SettingsWorkspaceOverlay) saveDraft() {
 func (w *SettingsWorkspaceOverlay) undoLast() {
 	if len(w.undoStack) == 0 {
 		w.setFeedback("Nothing to undo", "warning")
-		w.triggerInvalidate()
 		return
 	}
 	prev := w.undoStack[len(w.undoStack)-1]
@@ -1019,7 +1000,6 @@ func (w *SettingsWorkspaceOverlay) undoLast() {
 func (w *SettingsWorkspaceOverlay) revertDraft() {
 	if !w.isDirty() {
 		w.setFeedback("No unsaved changes to revert", "warning")
-		w.triggerInvalidate()
 		return
 	}
 	w.pushUndo()
@@ -1034,11 +1014,8 @@ func (w *SettingsWorkspaceOverlay) revertDraft() {
 
 // Render draws the rounded-border Settings Workspace modal at the given terminal width.
 func (w *SettingsWorkspaceOverlay) Render(width int) []string {
-	if width <= 0 {
+	if width < 6 {
 		return nil
-	}
-	if width < 24 {
-		width = 24
 	}
 	color := os.Getenv("NO_COLOR") == ""
 	st := newWSStyle(color)
@@ -1117,12 +1094,15 @@ func (w *SettingsWorkspaceOverlay) Render(width int) []string {
 	}
 
 	// Determine target viewport height and virtualize central rows.
-	maxHeight := w.viewportHeight
-	if maxHeight <= 0 {
-		maxHeight = wsDefaultMaxHeight
+	maxHeight := wsDefaultMaxHeight
+	if w.viewportHeight > 0 {
+		maxHeight = min(wsDefaultMaxHeight, w.viewportHeight-2)
 	}
 	if maxHeight < wsMinHeight {
 		maxHeight = wsMinHeight
+	}
+	if w.viewportHeight > 0 && maxHeight > w.viewportHeight {
+		maxHeight = max(6, w.viewportHeight)
 	}
 	interiorRows := maxHeight - 2
 	fixedHead := append([]wsLayoutLine{}, note...)
@@ -2037,39 +2017,6 @@ func derivePresetIdentity(cfg Config) PresetName {
 		}
 	}
 	return PresetCustom
-}
-
-func saveUserConfigPatch(path string, patch map[string]any) error {
-	if path == "" {
-		return nil
-	}
-	existing, err := readJSONMap(path)
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			existing = make(map[string]any)
-		} else {
-			existing = make(map[string]any)
-		}
-	}
-	if existing == nil {
-		existing = make(map[string]any)
-	}
-	for k, v := range patch {
-		existing[k] = v
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(existing, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
 }
 
 func wsPanelTitle(id string) string {

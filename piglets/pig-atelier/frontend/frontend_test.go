@@ -3,6 +3,7 @@ package frontend
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -419,5 +420,88 @@ func TestOverlayDockCapturePreservesFooterComposerAndSidebar(t *testing.T) {
 	}
 	if !strings.Contains(screen, "Atelier Control Center") || !strings.Contains(screen, "Activity") {
 		t.Fatalf("expected both centered overlay and right-hand sidebar to remain visible:\n%s", screen)
+	}
+}
+
+func TestUnmodeledDockLinesRenderWithoutOverlayAndSelectorWindowsAroundSelection(t *testing.T) {
+	s, _ := openTestSession(t, 120, 24, nil)
+	_ = s.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 0, Node: fe.Editor{Sendable: true}},
+		},
+	})
+	// Replace editor with an unmodeled host dock component (NO capturing overlay open).
+	_ = s.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Remove, Region: fe.RegionDock, ID: "editor"},
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "dock", Index: 0, Node: fe.Lines{
+				Lines: []string{"Custom Inline Picker Row"},
+			}},
+		},
+	})
+	screen := SanitizeTerminalText(strings.Join(s.RenderScreen(), "\n"))
+	if !strings.Contains(screen, "Custom Inline Picker Row") {
+		t.Fatalf("expected non-overlay dock Lines component to render, got:\n%s", screen)
+	}
+
+	// Selector with 30 items on a 24-row screen must window around selection and keep title visible.
+	items := make([]fe.SelectorItem, 30)
+	for i := range items {
+		items[i] = fe.SelectorItem{ID: fmt.Sprintf("m%d", i), Label: fmt.Sprintf("model-%02d", i)}
+	}
+	_ = s.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Remove, Region: fe.RegionDock, ID: "dock"},
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "sel", Index: 0, Node: fe.Selector{
+				Title:      "Choose Model",
+				Searchable: true,
+				Query:      "model",
+				Selected:   "m0",
+				Items:      items,
+			}},
+		},
+	})
+	selScreen := SanitizeTerminalText(strings.Join(s.RenderScreen(), "\n"))
+	if !strings.Contains(selScreen, "Choose Model") || !strings.Contains(selScreen, "model-00") || !strings.Contains(selScreen, "more") {
+		t.Fatalf("expected windowed selector to keep title, selection, and overflow indicator visible:\n%s", selScreen)
+	}
+}
+
+func TestRuneCellWidthEmojiAndDisableDetection(t *testing.T) {
+	for _, r := range []rune{'✅', '❌', '⭐', '⚡', '✨', '中'} {
+		if got := runeCellWidth(r); got != 2 {
+			t.Fatalf("expected runeCellWidth(%U) == 2, got %d", r, got)
+		}
+	}
+	for _, r := range []rune{'\u0301', '\u200d', '\ufe0f'} {
+		if got := runeCellWidth(r); got != 0 {
+			t.Fatalf("expected runeCellWidth(%U) == 0, got %d", r, got)
+		}
+	}
+	s, _ := openTestSession(t, 140, 30, nil)
+	st := defaultAtelierState()
+	payload, _ := json.Marshal(st)
+	_ = s.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "footer", Index: 0, Node: fe.Footer{
+				Model:             "gpt-6.1-sol",
+				ExtensionStatuses: []string{atelierStatePrefix + string(payload)},
+			}},
+		},
+	})
+	if !s.state.Enabled {
+		t.Fatal("expected Enabled=true after initial state")
+	}
+	// Publish disabled snapshot (as /atelier disable now sends).
+	_ = s.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Update, Region: fe.RegionDock, ID: "footer", Node: fe.Footer{
+				Model:             "gpt-6.1-sol",
+				ExtensionStatuses: []string{atelierStatePrefix + `{"enabled":false,"sidebarVisible":false,"activity":"ready"}`},
+			}},
+		},
+	})
+	if s.state.Enabled || s.state.SidebarVisible {
+		t.Fatalf("expected disabled snapshot to turn off Enabled/SidebarVisible, got %+v", s.state)
 	}
 }

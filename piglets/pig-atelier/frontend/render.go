@@ -52,8 +52,10 @@ func renderMarkdownBody(text string, width int) []string {
 		}
 		for _, cl := range codeBuf {
 			clean := SanitizeTerminalText(cl)
-			styled := highlightCodeLine(clean, codePanelBg)
-			out = append(out, bar+padSpace+padRightBg(styled, codePanelBg, innerW))
+			for _, wl := range wrapPlain(clean, innerW) {
+				styled := highlightCodeLine(wl, codePanelBg)
+				out = append(out, bar+padSpace+padRightBg(styled, codePanelBg, innerW))
+			}
 		}
 		codeBuf = codeBuf[:0]
 	}
@@ -171,6 +173,9 @@ func styleInlineMarkdown(s string) string {
 }
 
 func highlightCodeLine(line string, bg rgb) string {
+	if noColorEnabled() {
+		return line
+	}
 	trimmed := strings.TrimSpace(line)
 	if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "--") {
 		return paintFgBg(paletteRGB[roleDim], bg, line)
