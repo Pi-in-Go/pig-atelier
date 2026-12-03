@@ -505,3 +505,35 @@ func TestRuneCellWidthEmojiAndDisableDetection(t *testing.T) {
 		t.Fatalf("expected disabled snapshot to turn off Enabled/SidebarVisible, got %+v", s.state)
 	}
 }
+
+func TestSubagentsSidebarPanelRendersCostSparklineAndRuns(t *testing.T) {
+	s, _ := openTestSession(t, 140, 38, nil)
+	st := defaultAtelierState()
+	st.SubagentUsage = &subagentUsageSnap{
+		Runs: []subagentUsageRun{
+			{ID: "r1:0", RunID: "r1", Agent: "scout", Cost: 0.042, Priced: true},
+		},
+		CostHistory: []subagentCostSeries{
+			{
+				ID:        "r1:0",
+				RunID:     "r1",
+				Agent:     "scout",
+				StartedAt: 1000,
+				Points:    []subagentCostPoint{{At: 1000, Cost: 0}, {At: 2000, Cost: 0.042}},
+			},
+		},
+	}
+	payload, _ := json.Marshal(st)
+	_ = s.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "footer", Index: 0, Node: fe.Footer{
+				Model:             "gpt-6.1-sol",
+				ExtensionStatuses: []string{atelierStatePrefix + string(payload)},
+			}},
+		},
+	})
+	screen := SanitizeTerminalText(strings.Join(s.RenderScreen(), "\n"))
+	if !strings.Contains(screen, "Subagents") || !strings.Contains(screen, "scout") || !strings.Contains(screen, "$0.042") {
+		t.Fatalf("expected Subagents sidebar panel with scout and $0.042, got:\n%s", screen)
+	}
+}

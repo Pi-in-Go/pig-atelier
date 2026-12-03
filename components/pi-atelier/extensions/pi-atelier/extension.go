@@ -145,19 +145,20 @@ func planShortcuts(cfg Config) ShortcutPlan {
 // so the D91 Atelier frontend renders the live sidebar, status rail, and overlays
 // without tight coupling.
 type PublishedState struct {
-	Enabled         bool                `json:"enabled"`
-	SidebarVisible  bool                `json:"sidebarVisible"`
-	SidebarMode     SidebarMode         `json:"sidebarMode"`
-	Activity        string              `json:"activity"`
-	WorkingLabel    string              `json:"workingLabel,omitempty"`
-	Prefill         *PrefillSnapshot    `json:"prefill,omitempty"`
-	Config          Config              `json:"config"`
-	RunActivity     RunActivitySnapshot `json:"runActivity"`
-	WorkspacePulse  WorkspacePulse      `json:"workspacePulse"`
-	Todos           []NormalizedTodo    `json:"todos,omitempty"`
-	SessionRecap    SessionRecap        `json:"sessionRecap"`
-	ActiveToolNames []string            `json:"activeToolNames,omitempty"`
-	AvailableTools  int                 `json:"availableTools,omitempty"`
+	Enabled         bool                   `json:"enabled"`
+	SidebarVisible  bool                   `json:"sidebarVisible"`
+	SidebarMode     SidebarMode            `json:"sidebarMode"`
+	Activity        string                 `json:"activity"`
+	WorkingLabel    string                 `json:"workingLabel,omitempty"`
+	Prefill         *PrefillSnapshot       `json:"prefill,omitempty"`
+	Config          Config                 `json:"config"`
+	RunActivity     RunActivitySnapshot    `json:"runActivity"`
+	WorkspacePulse  WorkspacePulse         `json:"workspacePulse"`
+	Todos           []NormalizedTodo       `json:"todos,omitempty"`
+	SessionRecap    SessionRecap           `json:"sessionRecap"`
+	SubagentUsage   *SubagentUsageSnapshot `json:"subagentUsage,omitempty"`
+	ActiveToolNames []string               `json:"activeToolNames,omitempty"`
+	AvailableTools  int                    `json:"availableTools,omitempty"`
 }
 
 // Runtime owns the extension's mutable session state.
@@ -190,6 +191,12 @@ type Runtime struct {
 	workspacePulse     WorkspacePulse
 	todos              []NormalizedTodo
 	sessionRecap       SessionRecap
+	recapRunner        *RecapRunner
+	recapGen           int64
+	subagentUsage      SubagentUsageSnapshot
+	subagentLiveRefs   []MetadataReferences
+	subagentInFlight   bool
+	subagentPending    bool
 	activeTools        []string
 	availableTools     int
 	notifier           *CompletionNotifier
@@ -211,6 +218,7 @@ func NewRuntime(userCfgPath string, nowFn func() time.Time, gitRunner GitRunner,
 		config:         cfg,
 		runActivity:    NewRunActivityTracker("", nowFn),
 		workspacePulse: WorkspacePulse{Status: PulseInspecting},
+		subagentUsage:  EmptySubagentUsage(),
 		gitRunner:      gitRunner,
 		now:            nowFn,
 	}
@@ -428,6 +436,7 @@ func (r *Runtime) Register(ext *sdk.Extension) {
 		return nil, nil
 	})
 	ext.OnEvent(sdk.EventSessionShutdown, func(ctx sdk.Context, _ map[string]any) (any, error) {
+		r.cancelRecap()
 		r.notifier.Reset()
 		r.clearStatus(ctx)
 		return nil, nil
@@ -437,7 +446,12 @@ func (r *Runtime) Register(ext *sdk.Extension) {
 		r.onAskUserBlocked(ctx, raw)
 		return nil
 	})
-
+	for _, evName := range []string{"subagent:async-started", "subagent:async-complete", "subagent:child-status"} {
+		_, _ = ext.Events().On(evName, func(ctx sdk.Context, raw any) error {
+			r.onSubagentEvent(ctx, raw)
+			return nil
+		})
+	}
 	ext.RegisterCommand("atelier", sdk.CommandOptions{
 		Description: "Open or control the Pi Atelier status rail and activity sidebar",
 		Handler: func(ctx sdk.Context, args string) error {
@@ -582,9 +596,16 @@ func (r *Runtime) onAgentSettled(ctx sdk.Context, data map[string]any) {
 	cwd := r.cwd
 	enabled := r.enabled
 	notifyOn := r.config.CompletionNotifications
+	recapOn := r.config.SessionRecap
+	recapModel := r.config.SessionRecapModel
 	r.mu.Unlock()
 
 	r.publish(ctx)
+	r.refreshSubagentUsage(ctx)
+
+	if enabled && recapOn && !aborted {
+		r.requestSessionRecap(ctx, recapModel)
+	}
 
 	if enabled && notifyOn && !aborted {
 		sessionName := ""
@@ -892,6 +913,15 @@ func (r *Runtime) Snapshot() PublishedState {
 		cfg.ResizeShortcut = r.shortcutPlan.Resize
 		cfg.ToggleShortcut = r.shortcutPlan.Toggle
 	}
+	var subCopy *SubagentUsageSnapshot
+	if len(r.subagentUsage.Runs) > 0 || r.subagentUsage.Pending > 0 || r.subagentUsage.Unavailable > 0 || len(r.subagentUsage.CostHistory) > 0 {
+		cp := r.subagentUsage
+		subCopy = &cp
+	}
+	recap := r.sessionRecap
+	if r.recapRunner != nil && r.recapRunner.IsRunning() {
+		recap.Summarizing = true
+	}
 	return PublishedState{
 		Enabled:         r.enabled,
 		SidebarVisible:  r.sidebarVisible,
@@ -903,7 +933,8 @@ func (r *Runtime) Snapshot() PublishedState {
 		RunActivity:     r.runActivity.Snapshot(),
 		WorkspacePulse:  r.workspacePulse,
 		Todos:           todos,
-		SessionRecap:    r.sessionRecap,
+		SessionRecap:    recap,
+		SubagentUsage:   subCopy,
 		ActiveToolNames: tools,
 		AvailableTools:  r.availableTools,
 	}
@@ -1029,9 +1060,7 @@ func (r *Runtime) HandleCommand(ctx sdk.Context, rawArgs string) error {
 		ctx.Notify("Pi Atelier disabled", "info")
 		return nil
 	case "usage":
-		snap := r.Snapshot()
-		ctx.Notify(fmt.Sprintf("Atelier activity: %d completed tools, %d failed tools", snap.RunActivity.CompletedCount, snap.RunActivity.FailedCount), "info")
-		return nil
+		return r.openSubagentUsageView(ctx)
 	default:
 		return r.openControlCenter(ctx)
 	}
@@ -1274,8 +1303,153 @@ func (r *Runtime) openControlCenter(ctx sdk.Context) error {
 			_ = r.openSettingsMenu(ctx, act.Page)
 			continue
 		}
+		if act.Kind == "usage" {
+			_ = r.openSubagentUsageView(ctx)
+			continue
+		}
 		return nil
 	}
+}
+
+func (r *Runtime) openSubagentUsageView(ctx sdk.Context) error {
+	if !isTUIMode(ctx) {
+		snap := r.Snapshot()
+		ctx.Notify(fmt.Sprintf("Atelier activity: %d completed tools, %d failed tools", snap.RunActivity.CompletedCount, snap.RunActivity.FailedCount), "info")
+		return nil
+	}
+	r.refreshSubagentUsage(ctx)
+	ov := NewSubagentUsageOverlay(r, ctx)
+	_, err := ctx.Custom(ov, sdk.RemoteOverlayOptions{
+		Overlay: true,
+		OverlayOptions: &sdk.OverlayOptions{
+			Anchor: "center",
+		},
+	})
+	if err != nil {
+		ctx.Notify(fmt.Sprintf("Could not open Subagent Usage view: %v", err), "warning")
+	}
+	return nil
+}
+
+func (r *Runtime) cancelRecap() {
+	r.mu.Lock()
+	r.recapGen++
+	runner := r.recapRunner
+	r.mu.Unlock()
+	if runner != nil {
+		runner.Cancel()
+	}
+}
+
+func (r *Runtime) requestSessionRecap(ctx sdk.Context, modelSetting string) {
+	if !isTUIMode(ctx) {
+		return
+	}
+	r.mu.Lock()
+	gen := r.recapGen
+	if r.recapRunner == nil {
+		r.recapRunner = NewRecapRunner(RecapRunnerOptions{
+			Save: func(entry StoredRecapEntry) {
+				_ = ctx.AppendEntry("pi-atelier:recap", entry)
+				r.mu.Lock()
+				if entry.About != "" && r.sessionRecap.GoalSource != "manual" {
+					r.sessionRecap.Goal = entry.About
+					r.sessionRecap.GoalSource = "summary"
+				}
+				if entry.Status != "" {
+					r.sessionRecap.Status = entry.Status
+					r.sessionRecap.StatusSource = "summary"
+				}
+				r.sessionRecap.Model = entry.Model
+				if entry.Usage != nil {
+					r.sessionRecap.Cost = entry.Usage.Cost
+				}
+				r.sessionRecap.Subscription = entry.Subscription
+				r.sessionRecap.Summarizing = false
+				r.mu.Unlock()
+				r.publish(ctx)
+			},
+			IsCurrent: func() bool {
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				return r.enabled && r.recapGen == gen
+			},
+			OnStateChange: func() {
+				r.publish(ctx)
+			},
+			OnWarning: func(msg string) {
+				ctx.Notify(msg, "warning")
+			},
+		})
+	}
+	runner := r.recapRunner
+	r.mu.Unlock()
+
+	runner.Request(RecapRunRequest{
+		Ctx:          ctx,
+		ModelSetting: modelSetting,
+	})
+}
+
+func (r *Runtime) onSubagentEvent(ctx sdk.Context, raw any) {
+	refs := SubagentMetadataReferences(raw)
+	if len(refs.RunIDs) == 0 && len(refs.Paths) == 0 && len(refs.AsyncDirs) == 0 {
+		return
+	}
+	r.mu.Lock()
+	r.subagentLiveRefs = append(r.subagentLiveRefs, refs)
+	if len(r.subagentLiveRefs) > 64 {
+		r.subagentLiveRefs = r.subagentLiveRefs[len(r.subagentLiveRefs)-64:]
+	}
+	r.mu.Unlock()
+	r.refreshSubagentUsage(ctx)
+}
+
+func (r *Runtime) refreshSubagentUsage(ctx sdk.Context) {
+	if !isTUIMode(ctx) {
+		return
+	}
+	r.mu.Lock()
+	if !r.enabled || !r.projectTrusted {
+		r.mu.Unlock()
+		return
+	}
+	if r.subagentInFlight {
+		r.subagentPending = true
+		r.mu.Unlock()
+		return
+	}
+	r.subagentInFlight = true
+	liveRefs := append([]MetadataReferences(nil), r.subagentLiveRefs...)
+	r.mu.Unlock()
+
+	go func() {
+		for {
+			var entries []map[string]any
+			if raw, err := ctx.SessionManager().GetBranch(nil); err == nil {
+				entries = raw
+			}
+			bgCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			snap := CollectSubagentUsage(bgCtx, entries, liveRefs)
+			cancel()
+
+			r.mu.Lock()
+			r.subagentUsage = snap
+			again := r.subagentPending && r.enabled && r.projectTrusted
+			r.subagentPending = false
+			if again {
+				liveRefs = append([]MetadataReferences(nil), r.subagentLiveRefs...)
+			} else {
+				r.subagentInFlight = false
+			}
+			r.mu.Unlock()
+
+			r.publish(ctx)
+			if !again {
+				return
+			}
+		}
+	}()
 }
 
 func (r *Runtime) openSettingsMenu(ctx sdk.Context, page string) error {

@@ -18,6 +18,7 @@ type SessionRecap struct {
 	Subscription   bool    `json:"subscription,omitempty"`
 	LastRunAtMs    int64   `json:"lastRunAtMs,omitempty"`
 	AutoRegenerate bool    `json:"autoRegenerate,omitempty"`
+	Summarizing    bool    `json:"summarizing,omitempty"`
 }
 
 func NormalizeGoal(raw string) string {

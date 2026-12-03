@@ -298,8 +298,23 @@
     },
     {
       "id": "module:session-recap-runner",
-      "status": "GAP",
-      "why": "Background LLM session-recap summarizer runner is not yet wired."
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/session_recap_runner.go",
+          "symbol": "NewRecapRunner"
+        },
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/session_recap_runner.go",
+          "symbol": "NeedsRecap"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/recap_runner_test.go",
+          "symbol": "TestNeedsRecap"
+        }
+      ]
     },
     {
       "id": "module:session-recap",
@@ -323,8 +338,23 @@
     },
     {
       "id": "module:session-summarizer",
-      "status": "GAP",
-      "why": "Automatic LLM turn summarizer for session recap is not yet ported."
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/session_summarizer.go",
+          "symbol": "ParseRecapReply"
+        },
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/session_summarizer.go",
+          "symbol": "BuildRecapTranscript"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/recap_runner_test.go",
+          "symbol": "TestParseRecapReply"
+        }
+      ]
     },
     {
       "id": "module:settings-workspace",
@@ -456,8 +486,19 @@
     },
     {
       "id": "module:subagent-cost-history",
-      "status": "GAP",
-      "why": "Subagent cost history ledger is not yet ported."
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/subagent_cost_history.go",
+          "symbol": "ReadSubagentCostHistory"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/subagent_usage_test.go",
+          "symbol": "TestReadSubagentCostHistoryDedupMonotonicCorruptAndSort"
+        }
+      ]
     },
     {
       "id": "module:subagent-cost-image",
@@ -466,13 +507,39 @@
     },
     {
       "id": "module:subagent-usage-view",
-      "status": "GAP",
-      "why": "Interactive subagent usage breakdown view is not yet ported."
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/subagent_usage_view.go",
+          "symbol": "NewSubagentUsageOverlay"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/subagent_usage_test.go",
+          "symbol": "TestSubagentUsageOverlayRenderNavigationAndEscape"
+        }
+      ]
     },
     {
       "id": "module:subagent-usage",
-      "status": "GAP",
-      "why": "Subagent usage aggregation across child sessions is not yet ported."
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/subagent_usage.go",
+          "symbol": "CollectSubagentUsage"
+        },
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/subagent_usage.go",
+          "symbol": "SubagentMetadataReferences"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/subagent_usage_test.go",
+          "symbol": "TestSubagentMetadataReferencesAndCollectSubagentUsage"
+        }
+      ]
     },
     {
       "id": "module:text",
@@ -796,8 +863,19 @@
     },
     {
       "id": "sidebar-panel:subagents",
-      "status": "GAP",
-      "why": "Subagents sidebar panel is not yet ported."
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "piglets/pig-atelier/frontend/layout.go",
+          "symbol": "buildSubagentGroups"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "piglets/pig-atelier/frontend/frontend_test.go",
+          "symbol": "TestSubagentsSidebarPanelRendersCostSparklineAndRuns"
+        }
+      ]
     },
     {
       "id": "sidebar-panel:tools",

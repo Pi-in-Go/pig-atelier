@@ -123,7 +123,23 @@ func (c *ControlCenterOverlay) mainRows() []controlCenterRow {
 			value:  toolSummary,
 			detail: "Search and enable/disable tools for this session",
 		},
+		{
+			id:     "ctrl-usage",
+			label:  "Subagent usage",
+			value:  subagentUsageSummary(snap.SubagentUsage),
+			detail: "Inspect subagent cost curves and run breakdown (/atelier usage)",
+		},
 	}
+}
+
+func subagentUsageSummary(u *SubagentUsageSnapshot) string {
+	if u == nil || (len(u.Runs) == 0 && u.Pending == 0) {
+		return "0 runs"
+	}
+	if len(u.Runs) == 0 && u.Pending > 0 {
+		return fmt.Sprintf("%d pending", u.Pending)
+	}
+	return fmt.Sprintf("%d runs", len(u.Runs))
 }
 
 func (c *ControlCenterOverlay) loadTools() {
@@ -402,6 +418,8 @@ func (c *ControlCenterOverlay) handleMainInput(data string) (sdk.RemoteComponent
 			c.loadTools()
 			c.view = ccViewTools
 			return sdk.RemoteComponentResult{}, nil
+		case "ctrl-usage":
+			return sdk.RemoteComponentResult{Done: true, Value: controlCenterAction{Kind: "usage"}}, nil
 		}
 	}
 	return sdk.RemoteComponentResult{}, nil

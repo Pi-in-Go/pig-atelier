@@ -49,19 +49,20 @@ var (
 
 // atelierState mirrors the JSON published by components/pi-atelier via ExtensionStatuses.
 type atelierState struct {
-	Enabled         bool            `json:"enabled"`
-	SidebarVisible  bool            `json:"sidebarVisible"`
-	SidebarMode     string          `json:"sidebarMode"`
-	Activity        string          `json:"activity"`
-	WorkingLabel    string          `json:"workingLabel,omitempty"`
-	Prefill         *prefillSnap    `json:"prefill,omitempty"`
-	Config          atelierConfig   `json:"config"`
-	RunActivity     runActivitySnap `json:"runActivity"`
-	WorkspacePulse  workspacePulse  `json:"workspacePulse"`
-	Todos           []todoItem      `json:"todos"`
-	SessionRecap    sessionRecap    `json:"sessionRecap"`
-	ActiveToolNames []string        `json:"activeToolNames"`
-	AvailableTools  int             `json:"availableTools"`
+	Enabled         bool               `json:"enabled"`
+	SidebarVisible  bool               `json:"sidebarVisible"`
+	SidebarMode     string             `json:"sidebarMode"`
+	Activity        string             `json:"activity"`
+	WorkingLabel    string             `json:"workingLabel,omitempty"`
+	Prefill         *prefillSnap       `json:"prefill,omitempty"`
+	Config          atelierConfig      `json:"config"`
+	RunActivity     runActivitySnap    `json:"runActivity"`
+	WorkspacePulse  workspacePulse     `json:"workspacePulse"`
+	Todos           []todoItem         `json:"todos"`
+	SessionRecap    sessionRecap       `json:"sessionRecap"`
+	SubagentUsage   *subagentUsageSnap `json:"subagentUsage,omitempty"`
+	ActiveToolNames []string           `json:"activeToolNames"`
+	AvailableTools  int                `json:"availableTools"`
 }
 
 type prefillSnap struct {
@@ -170,6 +171,39 @@ type sessionRecap struct {
 	Subscription bool    `json:"subscription"`
 	LastRunAtMs  int64   `json:"lastRunAtMs"`
 	Summarizing  bool    `json:"summarizing,omitempty"`
+}
+
+type subagentUsageSnap struct {
+	Runs               []subagentUsageRun   `json:"runs"`
+	Unavailable        int                  `json:"unavailable"`
+	Pending            int                  `json:"pending"`
+	Limited            bool                 `json:"limited"`
+	CostHistory        []subagentCostSeries `json:"costHistory"`
+	HistoryUnavailable int                  `json:"historyUnavailable"`
+}
+
+type subagentUsageRun struct {
+	ID           string  `json:"id"`
+	RunID        string  `json:"runId"`
+	Agent        string  `json:"agent"`
+	MetadataPath string  `json:"metadataPath,omitempty"`
+	Cost         float64 `json:"cost"`
+	Priced       bool    `json:"priced"`
+}
+
+type subagentCostSeries struct {
+	ID        string              `json:"id"`
+	RunID     string              `json:"runId"`
+	StepIndex int                 `json:"stepIndex"`
+	Agent     string              `json:"agent"`
+	StartedAt int64               `json:"startedAt"`
+	Points    []subagentCostPoint `json:"points"`
+	Partial   bool                `json:"partial"`
+}
+
+type subagentCostPoint struct {
+	At   int64   `json:"at"`
+	Cost float64 `json:"cost"`
 }
 
 func defaultSegmentLayout() []layoutEntry {
@@ -2467,6 +2501,207 @@ func buildUsageGroups(st atelierState, footer *fe.Footer, width int) []sidebarGr
 	return []sidebarGroup{{name: "usage", section: sec, rows: rows, dropRank: dropRankUsage}}
 }
 
+const (
+	maxSubagentChartSeries = 4
+	maxSubagentListedRuns  = 4
+)
+
+var (
+	subagentChartRoles = [...]role{roleChartPink, roleChartGreen, roleChartGold, roleAccent}
+	sparklineRunes     = [...]rune{'▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'}
+)
+
+func fmtCost(cost float64, decimals int) string {
+	if math.IsNaN(cost) || math.IsInf(cost, 0) || cost < 0 {
+		cost = 0
+	}
+	if decimals < 0 {
+		decimals = 3
+	}
+	return fmt.Sprintf("$%.*f", decimals, cost)
+}
+
+func renderSubagentSparkline(points []subagentCostPoint, maxCost float64, width int) string {
+	if width <= 0 || len(points) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(width * 3)
+	for col := range width {
+		var idx int
+		if width == 1 || len(points) == 1 {
+			idx = len(points) - 1
+		} else {
+			idx = col * (len(points) - 1) / (width - 1)
+		}
+		v := points[idx].Cost
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			v = 0
+		}
+		level := 0
+		if maxCost > 0 {
+			frac := v / maxCost
+			if frac > 1 {
+				frac = 1
+			}
+			level = int(math.Round(frac * float64(len(sparklineRunes)-1)))
+			if level < 0 {
+				level = 0
+			}
+			if level >= len(sparklineRunes) {
+				level = len(sparklineRunes) - 1
+			}
+		}
+		b.WriteRune(sparklineRunes[level])
+	}
+	return b.String()
+}
+
+func buildSubagentGroups(st atelierState, width int) []sidebarGroup {
+	u := st.SubagentUsage
+	if u == nil || (len(u.Runs) == 0 && u.Pending == 0 && u.Unavailable == 0 && len(u.CostHistory) == 0 && !u.Limited) {
+		return nil
+	}
+	dec := st.Config.currencyDecimals()
+
+	var totalCost float64
+	hasPriced := false
+	for _, r := range u.Runs {
+		if r.Priced && !math.IsNaN(r.Cost) && !math.IsInf(r.Cost, 0) && r.Cost >= 0 {
+			totalCost += r.Cost
+			hasPriced = true
+		}
+	}
+
+	sec := &sidebarSection{id: "subagents", title: "Subagents"}
+	switch {
+	case hasPriced:
+		sec.summary = paintColor(roleCost, fmtCost(totalCost, dec))
+	case u.Pending > 0:
+		sec.summary = paintColor(roleDim, "pending")
+	}
+
+	var rows []string
+
+	// Collect cost-history series with at least one point and compute shared scale.
+	var activeSeries []subagentCostSeries
+	maxCost := 0.0
+	anyPartialSeries := false
+	for _, s := range u.CostHistory {
+		if s.Partial {
+			anyPartialSeries = true
+		}
+		if len(s.Points) == 0 {
+			continue
+		}
+		activeSeries = append(activeSeries, s)
+		for _, pt := range s.Points {
+			if !math.IsNaN(pt.Cost) && !math.IsInf(pt.Cost, 0) && pt.Cost > maxCost {
+				maxCost = pt.Cost
+			}
+		}
+	}
+
+	if len(activeSeries) > 0 && width >= 12 {
+		shown := activeSeries
+		if len(shown) > maxSubagentChartSeries {
+			shown = shown[len(shown)-maxSubagentChartSeries:]
+		}
+		for i, s := range shown {
+			r := subagentChartRoles[i%len(subagentChartRoles)]
+			name := SanitizeTerminalText(s.Agent)
+			if name == "" {
+				name = "agent"
+			}
+			lastCost := s.Points[len(s.Points)-1].Cost
+			costStr := fmtCost(lastCost, dec)
+			costW := visibleWidth(costStr)
+
+			// Allocate space: [name] [sparkline] [cost]
+			sparkW := min(10, max(4, width/3))
+			nameMax := width - sparkW - costW - 2
+			if nameMax < 4 {
+				sparkW = max(2, width-4-costW-2)
+				nameMax = max(1, width-sparkW-costW-2)
+			}
+			if sparkW >= 2 && nameMax >= 1 {
+				spark := renderSubagentSparkline(s.Points, maxCost, sparkW)
+				left := paintColor(r, truncatePlain(name, nameMax))
+				right := paintColor(r, spark) + " " + paintColor(roleCost, costStr)
+				rows = append(rows, sidebarSplitRow(left, right, width))
+			} else {
+				rows = append(rows, sidebarSplitRow(paintColor(r, name), paintColor(roleCost, costStr), width))
+			}
+		}
+	} else if len(u.Runs) > 0 {
+		// Top runs by cost (stable order on tie) when no cost curves are available yet.
+		sorted := make([]subagentUsageRun, len(u.Runs))
+		copy(sorted, u.Runs)
+		sort.SliceStable(sorted, func(i, j int) bool {
+			if sorted[i].Priced != sorted[j].Priced {
+				return sorted[i].Priced
+			}
+			return sorted[i].Cost > sorted[j].Cost
+		})
+		limit := min(len(sorted), maxSubagentListedRuns)
+		for i, run := range sorted[:limit] {
+			r := subagentChartRoles[i%len(subagentChartRoles)]
+			name := SanitizeTerminalText(run.Agent)
+			if name == "" {
+				name = "agent"
+			}
+			costText := placeholderDash
+			costRole := roleDim
+			if run.Priced {
+				costText = fmtCost(run.Cost, dec)
+				costRole = roleCost
+			}
+			rows = append(rows, sidebarSplitRow(paintColor(r, name), paintColor(costRole, costText), width))
+		}
+		if len(sorted) > limit {
+			rows = append(rows, paintColor(roleDim, fmt.Sprintf("+%d more", len(sorted)-limit)))
+		}
+	} else if u.Pending > 0 {
+		rows = append(rows, paintColor(roleDim, "Cost curves · awaiting usage"))
+	}
+
+	if u.Pending > 0 {
+		label := fmt.Sprintf("Running (%d) · curves update on reply", u.Pending)
+		if width < 30 {
+			label = fmt.Sprintf("Pending (%d)", u.Pending)
+		}
+		rows = append(rows, truncateANSIWithEllipsis(paintColor(roleDim, label), width))
+	}
+
+	partial := anyPartialSeries || u.Unavailable > 0 || u.Limited || u.HistoryUnavailable > 0
+	if partial {
+		var parts []string
+		if u.Unavailable > 0 {
+			parts = append(parts, fmt.Sprintf("%d unavailable", u.Unavailable))
+		}
+		if u.HistoryUnavailable > 0 && u.Unavailable == 0 {
+			parts = append(parts, fmt.Sprintf("%d history unavailable", u.HistoryUnavailable))
+		}
+		msg := "Partial · metadata unavailable"
+		if len(parts) > 0 {
+			msg = "Partial · " + strings.Join(parts, ", ")
+		}
+		rows = append(rows, truncateANSIWithEllipsis(paintColor(roleWarning, msg), width))
+	}
+
+	if len(rows) == 0 {
+		return nil
+	}
+	rows = append(rows, truncateANSIWithEllipsis(paintColor(roleDim, "/atelier usage · expand graph"), width))
+
+	return []sidebarGroup{{
+		name:     "subagentCostChart",
+		section:  sec,
+		rows:     rows,
+		dropRank: dropRankSubagents,
+	}}
+}
+
 func activeToolNameRows(names []string, contentWidth int) []string {
 	if len(names) == 0 {
 		return nil
@@ -2915,6 +3150,7 @@ func renderSidebar(width, height int, st atelierState, footer *fe.Footer, otherS
 			ordered = append(ordered, applyMeta("usage", buildUsageGroups(st, footer, contentW))...)
 		case "subagents":
 			availableVisible = true
+			ordered = append(ordered, applyMeta("subagents", buildSubagentGroups(st, contentW))...)
 		case "tools":
 			availableVisible = true
 			ordered = append(ordered, applyMeta("tools", buildToolsGroups(st, width, contentW))...)

@@ -1,7 +1,1 @@
 # Shrink-only gap baseline (managed by porter portmap --update-baseline)
-module:session-recap-runner
-module:session-summarizer
-module:subagent-cost-history
-module:subagent-usage
-module:subagent-usage-view
-sidebar-panel:subagents
