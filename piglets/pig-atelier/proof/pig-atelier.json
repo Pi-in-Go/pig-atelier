@@ -80,8 +80,9 @@
           "name": "startup-160x45-full-height-and-sidebar",
           "action": "wait_settle",
           "ms": 6000,
-          "waitFor": ["READY", "Project", "Usage"],
-          "contains": ["READY", "\\A", "Project", "Activity", "Context", "Usage"],
+          "waitFor": ["Ready", "Activity", "Context", "Changed files"],
+          "contains": ["Ready", "F6", "Activity", "Context", "Changed files"],
+          "caseInsensitive": true,
           "requireTrueColor": true,
           "requireAlive": true
         },
@@ -96,20 +97,34 @@
           "action": "wait_settle",
           "ms": 3000,
           "minWaitMs": 300,
-          "contains": ["READY", "\\A"],
+          "contains": ["Ready", "F6"],
+          "caseInsensitive": true,
           "requireAlive": true
         },
         {
-          "name": "open-f6-settings-workspace",
+          "name": "open-f6-control-center",
           "action": "type",
           "text": "\u001b[17~"
+        },
+        {
+          "name": "assert-control-center-open",
+          "action": "wait_settle",
+          "ms": 4000,
+          "waitFor": ["Atelier Control Center", "Sidebar", "Active tools"],
+          "contains": ["Atelier Control Center", "Sidebar", "Active tools"],
+          "requireAlive": true
+        },
+        {
+          "name": "open-settings-workspace-from-control-center",
+          "action": "key",
+          "text": "Enter"
         },
         {
           "name": "assert-workspace-open",
           "action": "wait_settle",
           "ms": 4000,
-          "waitFor": ["Pi Atelier", "1:General", "3:Sidebar"],
-          "contains": ["Pi Atelier", "1:General", "3:Sidebar"],
+          "waitFor": ["Pi Atelier", "General", "Sidebar"],
+          "contains": ["Pi Atelier", "General", "Sidebar"],
           "requireAlive": true
         },
         {
@@ -121,12 +136,17 @@
           "name": "assert-sidebar-tab",
           "action": "wait_settle",
           "ms": 3000,
-          "waitFor": ["Style", "Anchor", "Width"],
-          "contains": ["Style", "Anchor", "Width"],
+          "waitFor": ["Style", "Anchor", "Panels"],
+          "contains": ["Style", "Anchor", "Panels"],
           "requireAlive": true
         },
         {
           "name": "close-workspace",
+          "action": "key",
+          "text": "Esc"
+        },
+        {
+          "name": "close-control-center",
           "action": "key",
           "text": "Esc"
         }

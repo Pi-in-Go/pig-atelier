@@ -292,13 +292,14 @@ func renderToolDiff(diff *fe.Diff, width int, expanded bool) []string {
 }
 
 // renderEditorWithCursor soft-wraps multiline text to width, sanitizes tabs/controls,
-// and draws a real inverse/accent block cursor at the UTF-16 offset.
-func renderEditorWithCursor(text string, cursorUTF16, width, maxRows int) []string {
+// draws a real inverse/accent block cursor at the UTF-16 offset, and returns a
+// cursor-centered viewport along with counts of scrolled-off lines above and below.
+func renderEditorWithCursor(text string, cursorUTF16, width, maxRows int) (lines []string, aboveCount int, belowCount int) {
 	if width < 4 {
 		width = 4
 	}
 	if maxRows < 1 {
-		maxRows = 6
+		maxRows = 12
 	}
 	byteOff := utf16OffsetToByteOffset(text, cursorUTF16)
 
@@ -368,19 +369,25 @@ func renderEditorWithCursor(text string, cursorUTF16, width, maxRows int) []stri
 	}
 	rows = append(rows, curRow)
 
-	if len(rows) > maxRows {
-		start := cursorRow - maxRows + 1
+	totalRows := len(rows)
+	start := 0
+	end := totalRows
+	if totalRows > maxRows {
+		start = cursorRow - maxRows/2
 		if start < 0 {
 			start = 0
 		}
-		if start+maxRows > len(rows) {
-			start = len(rows) - maxRows
+		if start+maxRows > totalRows {
+			start = totalRows - maxRows
 		}
-		rows = rows[start : start+maxRows]
+		end = start + maxRows
 	}
+	aboveCount = start
+	belowCount = totalRows - end
+	visibleRows := rows[start:end]
 
-	out := make([]string, 0, len(rows))
-	for _, rc := range rows {
+	out := make([]string, 0, len(visibleRows))
+	for _, rc := range visibleRows {
 		var b strings.Builder
 		for _, c := range rc {
 			if c.cursor {
@@ -394,7 +401,7 @@ func renderEditorWithCursor(text string, cursorUTF16, width, maxRows int) []stri
 	if len(out) == 0 {
 		out = append(out, paintFgBg(cursorFg, cursorBg, " "))
 	}
-	return out
+	return out, aboveCount, belowCount
 }
 
 func utf16OffsetToByteOffset(s string, u16 int) int {
@@ -441,5 +448,101 @@ func renderFramedModal(title string, body []string, width int) []string {
 		out = append(out, border("┃")+padRightBg(ln, modalBg, innerW)+border("┃"))
 	}
 	out = append(out, border("┗"+strings.Repeat("━", innerW)+"┛"))
+	return out
+}
+
+const (
+	editorFrameChrome    = 4
+	editorFrameMinWidth  = 6
+	editorStatusMinWidth = 12
+)
+
+func composerBorderRole(thinkingLevel string, working bool) role {
+	if working {
+		return roleWorking
+	}
+	switch strings.ToLower(strings.TrimSpace(thinkingLevel)) {
+	case "off":
+		return roleDim
+	case "minimal":
+		return roleMuted
+	case "low":
+		return roleReady
+	case "medium":
+		return roleAccent
+	case "high", "xhigh":
+		return roleWarning
+	default:
+		return roleReady
+	}
+}
+
+// renderComposerBox wraps editor body lines in Atelier's rounded frame
+// (╭, ╮, │, ╰, ╯) with 1-col inner horizontal padding, optional embedded
+// header rail in the top border, and ↑/↓ scroll indicators when clipped.
+func renderComposerBox(body []string, width int, borderRole role, renderHeader func(availWidth int) string, aboveCount, belowCount int) []string {
+	if width < editorFrameMinWidth {
+		out := make([]string, len(body))
+		for i, l := range body {
+			out[i] = truncateANSI(l, max(1, width))
+		}
+		return out
+	}
+	innerWidth := width - editorFrameChrome
+	outerBodyWidth := width - 2
+	border := func(s string) string {
+		return paintTint(borderRole, s, 0.55)
+	}
+
+	buildRule := func(leftCap, rightCap, indicator string) string {
+		if indicator != "" {
+			prefix := "── " + indicator + " "
+			pw := visibleWidth(prefix)
+			if pw < outerBodyWidth {
+				return border(leftCap + prefix + strings.Repeat("─", outerBodyWidth-pw) + rightCap)
+			}
+			return border(leftCap + truncatePlain(prefix, outerBodyWidth) + rightCap)
+		}
+		return border(leftCap + strings.Repeat("─", outerBodyWidth) + rightCap)
+	}
+
+	aboveInd := ""
+	if aboveCount > 0 {
+		aboveInd = fmt.Sprintf("↑ %d more", aboveCount)
+	}
+	belowInd := ""
+	if belowCount > 0 {
+		belowInd = fmt.Sprintf("↓ %d more", belowCount)
+	}
+
+	topLine := buildRule("╭", "╮", aboveInd)
+	if renderHeader != nil {
+		scrollSuffix := ""
+		if aboveInd != "" {
+			scrollSuffix = " " + aboveInd + " ─"
+		}
+		// Reserve "─ " before status and " ─" after status (4 cols total) plus any scroll suffix.
+		statusWidth := outerBodyWidth - 4 - visibleWidth(scrollSuffix)
+		if statusWidth >= editorStatusMinWidth {
+			status := renderHeader(statusWidth)
+			plain := strings.TrimSpace(SanitizeTerminalText(status))
+			sw := visibleWidth(status)
+			if plain != "" && sw <= statusWidth {
+				rem := statusWidth - sw + 1
+				if rem < 1 {
+					rem = 1
+				}
+				topLine = border("╭─ ") + status + border(" "+strings.Repeat("─", rem)+scrollSuffix+"╮")
+			}
+		}
+	}
+
+	out := make([]string, 0, len(body)+2)
+	out = append(out, truncateANSI(topLine, width))
+	for _, line := range body {
+		row := border("│") + " " + padRightANSI(line, innerWidth) + " " + border("│")
+		out = append(out, truncateANSI(row, width))
+	}
+	out = append(out, truncateANSI(buildRule("╰", "╯", belowInd), width))
 	return out
 }

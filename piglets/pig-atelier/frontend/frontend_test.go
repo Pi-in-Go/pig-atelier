@@ -88,9 +88,8 @@ func TestRenderStatusRailAndSidebarPanels(t *testing.T) {
 
 	st := defaultAtelierState()
 	st.Config.ReserveSidebarToolRows = true
-	st.Config.SidebarPanelLayout = append(st.Config.SidebarPanelLayout, layoutEntry{ID: "session", Visible: true})
 	for i := range st.Config.SidebarPanelLayout {
-		if st.Config.SidebarPanelLayout[i].ID == "session" {
+		if st.Config.SidebarPanelLayout[i].ID == "session" || st.Config.SidebarPanelLayout[i].ID == "usage" {
 			st.Config.SidebarPanelLayout[i].Visible = true
 		}
 	}
@@ -171,7 +170,7 @@ func TestRenderStatusRailAndSidebarPanels(t *testing.T) {
 		t.Fatalf("expected 42 rows, got %d", len(screen))
 	}
 	joined := strings.ToLower(SanitizeTerminalText(strings.Join(screen, "\n")))
-	for _, want := range []string{"claude-sonnet-4", "ttft", "320ms", "tps", "48.5", "10.0%", "activity", "session", "ship pig-atelier", "project", "frontend/layout.go", "usage"} {
+	for _, want := range []string{"claude-sonnet-4", "ttft", "320ms", "tps", "48.5", "10.0%", "activity", "session", "ship pig-atelier", "changed files", "frontend/layout.go", "usage"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected rendered screen to contain %q", want)
 		}
@@ -310,5 +309,74 @@ func TestMouseDividerDragAndStatusRailClick(t *testing.T) {
 	}
 	if len(sent) != 2 || sent[1] != "/atelier sidebar width 56" {
 		t.Fatalf("expected /atelier sidebar width 56, got %v", sent)
+	}
+}
+
+func TestKeyboardResizeModeAndCancelRestore(t *testing.T) {
+	var sent []string
+	s, _ := openTestSession(t, 140, 30, func(cmd string) {
+		sent = append(sent, cmd)
+	})
+	_ = s.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "ed", Index: 0, Node: fe.Editor{Sendable: true}},
+		},
+	})
+	// Enter keyboard resize mode via Ctrl+Shift+R (CSI-u).
+	if !s.HandleInput("\x1b[82;6u") {
+		t.Fatal("expected Ctrl+Shift+R to enter resize mode")
+	}
+	// Resize banner should render while resizing.
+	screen := SanitizeTerminalText(strings.Join(s.RenderScreen(), "\n"))
+	if !strings.Contains(screen, "RESIZE") {
+		t.Fatalf("expected RESIZE banner while in resize mode, got:\n%s", screen)
+	}
+	// Shift+Left widens sidebar by 4 (44 -> 48), then Esc cancels and restores 44.
+	if !s.HandleInput("\x1b[1;2D") {
+		t.Fatal("expected Shift+Left to adjust width in resize mode")
+	}
+	if s.sidebarOverride != 48 {
+		t.Fatalf("expected sidebarOverride=48, got %d", s.sidebarOverride)
+	}
+	if !s.HandleInput("\x1b") {
+		t.Fatal("expected Esc to cancel resize mode")
+	}
+	if s.resizing || len(sent) != 0 {
+		t.Fatalf("expected Esc to cancel without sending command; resizing=%v sent=%v", s.resizing, sent)
+	}
+}
+
+func TestSidebarVerticalOverflowPreservesActivityAndContext(t *testing.T) {
+	s, _ := openTestSession(t, 140, 18, nil)
+	st := defaultAtelierState()
+	for i := range st.Config.SidebarPanelLayout {
+		st.Config.SidebarPanelLayout[i].Visible = true
+	}
+	st.SessionRecap = sessionRecap{Goal: "Long goal", Status: "Working"}
+	st.Todos = []todoItem{
+		{ID: 1, Text: "Task 1", Status: "in_progress"},
+		{ID: 2, Text: "Task 2", Status: "pending"},
+	}
+	st.WorkspacePulse = workspacePulse{
+		Status: "changed",
+		Files: []changedFile{
+			{Path: "a/b/c.go", Status: "modified", Added: 10, Removed: 2},
+			{Path: "d/e/f.go", Status: "modified", Added: 5, Removed: 1},
+		},
+	}
+	payload, _ := json.Marshal(st)
+	_ = s.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "footer", Index: 0, Node: fe.Footer{
+				Model:             "claude-sonnet-4",
+				ContextUsage:      fe.ContextUsage{Tokens: 50000, ContextWindow: 200000, Percent: 25},
+				UsageTotals:       fe.UsageTotals{Input: 1000, Output: 200, Cost: 0.01},
+				ExtensionStatuses: []string{atelierStatePrefix + string(payload)},
+			}},
+		},
+	})
+	screen := strings.ToLower(SanitizeTerminalText(strings.Join(s.RenderScreen(), "\n")))
+	if !strings.Contains(screen, "activity") || !strings.Contains(screen, "context") {
+		t.Fatalf("expected Activity and Context to survive short-terminal DROP_RANK overflow, got:\n%s", screen)
 	}
 }

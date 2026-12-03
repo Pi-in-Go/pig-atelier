@@ -14,9 +14,9 @@
 | Category | Total | Ported | Host | Designed Out | Gap | In-Scope % | Actionable % | Diff | Runtime | Unit |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `config` | 3 | 3 | 0 | 0 | 0 | 100.0% | 100.0% | 0 | 1 | 2 |
-| `module` | 33 | 24 | 0 | 3 | 6 | 80.0% | 80.0% | 0 | 15 | 9 |
-| `ui` | 15 | 12 | 0 | 0 | 3 | 80.0% | 80.0% | 0 | 7 | 5 |
-| **overall** | **51** | **39** | **0** | **3** | **9** | **81.2%** | **81.2%** | **0** | **23** | **16** |
+| `module` | 33 | 25 | 0 | 3 | 5 | 83.3% | 83.3% | 0 | 15 | 10 |
+| `ui` | 15 | 14 | 0 | 0 | 1 | 93.3% | 93.3% | 0 | 7 | 7 |
+| **overall** | **51** | **42** | **0** | **3** | **6** | **87.5%** | **87.5%** | **0** | **23** | **19** |
 
 ## config
 
@@ -43,7 +43,7 @@
 | `module:metrics` | metrics | `PORTED` | `unit-proven` | `piglets/pig-atelier/frontend/layout.go:fmtTokens`, `piglets/pig-atelier/frontend/layout.go:fmtTTFT` | `piglets/pig-atelier/frontend/frontend_test.go:TestRenderStatusRailAndSidebarPanels` |
 | `module:overlay-lifecycle` | overlay-lifecycle | `PORTED` | `runtime-proven` | `components/pi-atelier/extensions/pi-atelier/extension.go:openSettingsMenu`, `piglets/pig-atelier/frontend/frontend.go:compositeOverlayLocked` | `pty/atelier-d91-fullheight-sidebar-resize-f6`; `components/pi-atelier/extensions/pi-atelier/extension_test.go:TestSettingsWorkspaceOverlayNavigationToggleAndPersistence` |
 | `module:palette` | palette | `PORTED` | `runtime-proven` | `piglets/pig-atelier/frontend/sanitize_palette.go:paint`, `piglets/pig-atelier/frontend/sanitize_palette.go:paintTint` | `pty/atelier-d91-fullheight-sidebar-resize-f6`; `piglets/pig-atelier/frontend/frontend_test.go:TestRenderStatusRailAndSidebarPanels` |
-| `module:prefill` | prefill | `GAP` | `unproven` | — | Queued-prompt prefill bar is not yet ported into the D91 sidebar. |
+| `module:prefill` | prefill | `PORTED` | `unit-proven` | `components/pi-atelier/extensions/pi-atelier/extension.go:PrefillSnapshot`, `piglets/pig-atelier/frontend/layout.go:renderSidebar` | `piglets/pig-atelier/frontend/frontend_test.go:TestRenderStatusRailAndSidebarPanels` |
 | `module:run-activity` | run-activity | `PORTED` | `runtime-proven` | `components/pi-atelier/extensions/pi-atelier/run_activity.go:StartTool`, `components/pi-atelier/extensions/pi-atelier/run_activity.go:FinishTool` | `e2e/atelier-headless-turn-and-tool`; `components/pi-atelier/extensions/pi-atelier/extension_test.go:TestRunActivityTrackerTimingAndTools` |
 | `module:session-recap` | session-recap | `PORTED` | `unit-proven` | `components/pi-atelier/extensions/pi-atelier/session_recap.go:NormalizeGoal`, `components/pi-atelier/extensions/pi-atelier/session_recap.go:ExtractReplyStatus` | `components/pi-atelier/extensions/pi-atelier/extension_test.go:TestPublishedStateJSONRoundTrip` |
 | `module:session-recap-runner` | session-recap-runner | `GAP` | `unproven` | — | Background LLM session-recap summarizer runner is not yet wired. |
@@ -74,9 +74,9 @@
 | `settings-page:sidebar` | settings:sidebar | `PORTED` | `runtime-proven` | `components/pi-atelier/extensions/pi-atelier/workspace.go:NewSettingsWorkspaceOverlay` | `pty/atelier-d91-fullheight-sidebar-resize-f6`; `components/pi-atelier/extensions/pi-atelier/extension_test.go:TestSettingsWorkspaceOverlayNavigationToggleAndPersistence` |
 | `sidebar-panel:activity` | panel:activity | `PORTED` | `runtime-proven` | `piglets/pig-atelier/frontend/layout.go:renderSidebar` | `pty/atelier-d91-fullheight-sidebar-resize-f6`; `piglets/pig-atelier/frontend/frontend_test.go:TestRenderStatusRailAndSidebarPanels` |
 | `sidebar-panel:agent` | panel:agent | `PORTED` | `runtime-proven` | `piglets/pig-atelier/frontend/layout.go:renderSidebar` | `pty/atelier-d91-fullheight-sidebar-resize-f6`; `piglets/pig-atelier/frontend/frontend_test.go:TestRenderStatusRailAndSidebarPanels` |
-| `sidebar-panel:alerts` | panel:alerts | `GAP` | `unproven` | — | Dedicated Alerts sidebar panel is not yet rendered separately from Activity/Context warnings. |
+| `sidebar-panel:alerts` | panel:alerts | `PORTED` | `unit-proven` | `piglets/pig-atelier/frontend/layout.go:renderSidebar` | `piglets/pig-atelier/frontend/frontend_test.go:TestSidebarVerticalOverflowPreservesActivityAndContext` |
 | `sidebar-panel:context` | panel:context | `PORTED` | `runtime-proven` | `piglets/pig-atelier/frontend/layout.go:renderSidebar` | `pty/atelier-d91-fullheight-sidebar-resize-f6`; `piglets/pig-atelier/frontend/frontend_test.go:TestRenderStatusRailAndSidebarPanels` |
-| `sidebar-panel:prefill` | panel:prefill | `GAP` | `unproven` | — | Prefill sidebar panel is not yet ported. |
+| `sidebar-panel:prefill` | panel:prefill | `PORTED` | `unit-proven` | `piglets/pig-atelier/frontend/layout.go:renderSidebar` | `piglets/pig-atelier/frontend/frontend_test.go:TestSidebarVerticalOverflowPreservesActivityAndContext` |
 | `sidebar-panel:session` | panel:session | `PORTED` | `unit-proven` | `piglets/pig-atelier/frontend/layout.go:renderSidebar` | `piglets/pig-atelier/frontend/frontend_test.go:TestRenderStatusRailAndSidebarPanels` |
 | `sidebar-panel:subagents` | panel:subagents | `GAP` | `unproven` | — | Subagents sidebar panel is not yet ported. |
 | `sidebar-panel:todos` | panel:todos | `PORTED` | `unit-proven` | `piglets/pig-atelier/frontend/layout.go:renderSidebar` | `piglets/pig-atelier/frontend/frontend_test.go:TestRenderStatusRailAndSidebarPanels` |

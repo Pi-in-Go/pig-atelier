@@ -66,6 +66,7 @@ func (f *atelierFrontend) Open(env fe.Env) (fe.Session, error) {
 		overlays:   make([]treeNode, 0, 2),
 		now:        time.Now,
 		watchSizes: hasTTY,
+		animStop:   make(chan struct{}),
 	}
 	s.enterAltScreenLocked()
 	if s.watchSizes {
@@ -85,6 +86,7 @@ func (f *atelierFrontend) Open(env fe.Env) (fe.Session, error) {
 			}
 		})
 	}
+	go s.runAnimationLoop(s.animStop)
 	return s, nil
 }
 
@@ -115,29 +117,69 @@ type treeNode struct {
 }
 
 type session struct {
-	mu              sync.Mutex
-	env             fe.Env
-	cols            int
-	rows            int
-	ttyFD           uintptr
-	closed          bool
-	suspended       bool
-	watchSizes      bool
-	stopResize      func()
-	now             func() time.Time
-	state           atelierState
-	otherStatuses   []string
-	autoCollapsed   bool
-	scrollOffset    int
-	maxScroll       int
-	detailsExpanded bool
-	draggingDivider bool
-	sidebarOverride int
+	mu               sync.Mutex
+	env              fe.Env
+	cols             int
+	rows             int
+	ttyFD            uintptr
+	closed           bool
+	suspended        bool
+	watchSizes       bool
+	stopResize       func()
+	animStop         chan struct{}
+	now              func() time.Time
+	state            atelierState
+	otherStatuses    []string
+	autoCollapsed    bool
+	scrollOffset     int
+	maxScroll        int
+	detailsExpanded  bool
+	resizing         bool
+	resizeStartWidth int
+	draggingDivider  bool
+	sidebarOverride  int
 
 	mainNodes []treeNode
 	dockNodes []treeNode
 	overlays  []treeNode
 	prevLines []string
+}
+
+func (s *session) runAnimationLoop(stop <-chan struct{}) {
+	ticker := time.NewTicker(400 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			s.mu.Lock()
+			if s.closed {
+				s.mu.Unlock()
+				return
+			}
+			if s.suspended || s.env.Out == nil || !s.shouldAnimateLocked() {
+				s.mu.Unlock()
+				continue
+			}
+			_ = s.paintLocked()
+			s.mu.Unlock()
+		}
+	}
+}
+
+func (s *session) shouldAnimateLocked() bool {
+	if s.state.Activity == "working" {
+		return true
+	}
+	if s.state.RunActivity.SettledAtMs > 0 {
+		nowMs := s.now().UnixMilli()
+		elapsed := nowMs - s.state.RunActivity.SettledAtMs
+		if elapsed >= 0 && elapsed <= 3000 {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *session) StructuredTranscript() fe.StructuredTranscriptOptions {
@@ -166,12 +208,12 @@ func (s *session) InputReady() {}
 func (s *session) Columns() (main, dock int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	sideW, _ := effectiveSidebarWidth(s.cols, s.state, s.autoCollapsed)
+	sideW, _ := s.effectiveSidebarWidthLocked(s.cols)
 	mainW := s.cols - sideW
 	if mainW < 20 {
 		mainW = s.cols
 	}
-	return mainW, s.cols
+	return mainW, mainW
 }
 
 func (s *session) HandleInput(data string) bool {
@@ -179,21 +221,56 @@ func (s *session) HandleInput(data string) bool {
 	hasOverlay := len(s.overlays) > 0
 	hasDockModal := s.hasDockModalLocked()
 	sendable := s.editorSendableLocked()
+	resizing := s.resizing
+	dragging := s.draggingDivider
+	cfg := s.state.Config
 	s.mu.Unlock()
 
 	// When an interactive overlay or Selector/Settings modal is open, let the host
-	// route all keys directly to it without intercepting scroll/F6/Ctrl+E.
+	// route all keys directly to it without intercepting scroll/shortcuts.
 	if hasOverlay || hasDockModal {
 		return false
 	}
 
-	// F6 (ESC [ 1 7 ~) opens Pi Atelier control center when editor is sendable.
-	if data == "\x1b[17~" {
+	// Active keyboard/mouse resize mode intercepts resize keys, mouse drag, Enter, and Esc.
+	if resizing || dragging {
+		if handled := s.handleResizeInput(data); handled {
+			return true
+		}
+	}
+
+	// Configured open shortcut + default F6 (ESC [ 1 7 ~) opens Pi Atelier control center.
+	if data == "\x1b[17~" || (cfg.Shortcut != "" && matchesShortcut(data, cfg.Shortcut)) {
 		if sendable && s.env.Send != nil {
 			s.env.Send("/atelier")
 			return true
 		}
 		return false
+	}
+
+	// Configured toggle shortcut toggles sidebar visibility.
+	if cfg.ToggleShortcut != "" && matchesShortcut(data, cfg.ToggleShortcut) {
+		if sendable && s.env.Send != nil {
+			s.env.Send("/atelier sidebar toggle")
+			return true
+		}
+		return false
+	}
+
+	// Configured resize shortcut (default Ctrl+Shift+R) enters keyboard resize mode.
+	resizeKey := cfg.ResizeShortcut
+	if resizeKey == "" {
+		resizeKey = "ctrl+shift+r"
+	}
+	if matchesShortcut(data, resizeKey) {
+		s.mu.Lock()
+		entered := s.beginResizeLocked()
+		if entered {
+			s.prevLines = nil
+			_ = s.paintLocked()
+		}
+		s.mu.Unlock()
+		return entered
 	}
 
 	// Ctrl+E toggles expanded tool outputs / diffs / thoughts in transcript.
@@ -229,23 +306,15 @@ func (s *session) HandleInput(data string) bool {
 			cols, rows := s.cols, s.rows
 			sideW, _ := s.effectiveSidebarWidthLocked(cols)
 			dividerX := cols - sideW + 1
-			if ev.release {
-				wasDragging := s.draggingDivider
-				finalW := s.sidebarOverride
-				s.draggingDivider = false
-				s.mu.Unlock()
-				if wasDragging && finalW >= minSidebarCols && s.env.Send != nil {
-					s.env.Send(fmt.Sprintf("/atelier sidebar width %d", finalW))
-				}
-				return wasDragging
-			}
-			if !ev.motion {
+			if !ev.release && !ev.motion {
 				if ev.y == rows && ev.x >= cols-4 && sendable && s.env.Send != nil {
 					s.mu.Unlock()
 					s.env.Send("/atelier")
 					return true
 				}
 				if sideW > 0 && ev.y < rows && absInt(ev.x-dividerX) <= 1 {
+					s.resizeStartWidth = s.currentSidebarWidthLocked(sideW)
+					s.resizing = true
 					s.draggingDivider = true
 					s.sidebarOverride = sideW
 					s.prevLines = nil
@@ -253,24 +322,6 @@ func (s *session) HandleInput(data string) bool {
 					s.mu.Unlock()
 					return true
 				}
-			} else if s.draggingDivider {
-				newW := cols - ev.x + 1
-				if newW < minSidebarCols {
-					newW = minSidebarCols
-				}
-				if newW > maxSidebarCols {
-					newW = maxSidebarCols
-				}
-				if maxAvail := cols - minMainCols; newW > maxAvail && maxAvail >= minSidebarCols {
-					newW = maxAvail
-				}
-				if newW != s.sidebarOverride {
-					s.sidebarOverride = newW
-					s.prevLines = nil
-					_ = s.paintLocked()
-				}
-				s.mu.Unlock()
-				return true
 			}
 			s.mu.Unlock()
 		}
@@ -311,6 +362,268 @@ func (s *session) HandleInput(data string) bool {
 	return false
 }
 
+func (s *session) currentSidebarWidthLocked(fallback int) int {
+	if s.sidebarOverride >= minSidebarCols {
+		return s.sidebarOverride
+	}
+	if s.state.Config.SidebarWidth >= minSidebarCols {
+		return s.state.Config.SidebarWidth
+	}
+	if fallback >= minSidebarCols {
+		return fallback
+	}
+	return defaultSidebarCols
+}
+
+func (s *session) clampResizeWidthLocked(w int) int {
+	if w < minSidebarCols {
+		w = minSidebarCols
+	}
+	limit := maxSidebarCols
+	if avail := s.cols - minMainCols; avail < limit {
+		limit = avail
+	}
+	if limit < minSidebarCols {
+		limit = minSidebarCols
+	}
+	if w > limit {
+		w = limit
+	}
+	return w
+}
+
+func (s *session) beginResizeLocked() bool {
+	if s.state.SidebarMode == "auto" {
+		return false
+	}
+	if s.resizing {
+		return true
+	}
+	if !s.state.Enabled || !s.state.SidebarVisible {
+		return false
+	}
+	sideW, _ := s.effectiveSidebarWidthLocked(s.cols)
+	if sideW <= 0 {
+		return false
+	}
+	s.resizeStartWidth = s.currentSidebarWidthLocked(sideW)
+	s.sidebarOverride = sideW
+	s.resizing = true
+	s.draggingDivider = false
+	return true
+}
+
+func (s *session) cancelResizeLocked() {
+	if !s.resizing && !s.draggingDivider {
+		return
+	}
+	if s.resizeStartWidth >= minSidebarCols {
+		if s.resizeStartWidth == s.state.Config.SidebarWidth {
+			s.sidebarOverride = 0
+		} else {
+			s.sidebarOverride = s.resizeStartWidth
+		}
+	} else {
+		s.sidebarOverride = 0
+	}
+	s.resizing = false
+	s.draggingDivider = false
+	s.resizeStartWidth = 0
+}
+
+func (s *session) handleResizeInput(data string) bool {
+	if ev, ok := parseSgrMouseEvent(data); ok {
+		s.mu.Lock()
+		if ev.release {
+			wasDragging := s.draggingDivider
+			finalW := s.sidebarOverride
+			s.draggingDivider = false
+			if wasDragging {
+				s.resizing = false
+				s.resizeStartWidth = 0
+				s.prevLines = nil
+				_ = s.paintLocked()
+			}
+			s.mu.Unlock()
+			if wasDragging && finalW >= minSidebarCols && s.env.Send != nil {
+				s.env.Send(fmt.Sprintf("/atelier sidebar width %d", finalW))
+			}
+			return true
+		}
+		if !ev.motion && ev.button == 0 && ev.wheelDelta == 0 {
+			sideW, _ := s.effectiveSidebarWidthLocked(s.cols)
+			dividerX := s.cols - sideW + 1
+			if sideW > 0 && absInt(ev.x-dividerX) <= 1 {
+				s.draggingDivider = true
+			}
+		} else if ev.motion && s.draggingDivider {
+			newW := s.clampResizeWidthLocked(s.cols - ev.x + 1)
+			if newW != s.sidebarOverride {
+				s.sidebarOverride = newW
+				s.prevLines = nil
+				_ = s.paintLocked()
+			}
+		}
+		s.mu.Unlock()
+		return true
+	}
+
+	// Keyboard steps while in resize mode: sidebar grows to the left.
+	step := 0
+	switch data {
+	case "\x1b[D", "\x1bOD": // Left
+		step = 1
+	case "\x1b[C", "\x1bOC": // Right
+		step = -1
+	case "\x1b[1;2D": // Shift+Left
+		step = 4
+	case "\x1b[1;2C": // Shift+Right
+		step = -4
+	case "\r", "\n", "\x1b[13u": // Enter -> commit
+		s.mu.Lock()
+		finalW := s.sidebarOverride
+		s.resizing = false
+		s.draggingDivider = false
+		s.resizeStartWidth = 0
+		s.prevLines = nil
+		_ = s.paintLocked()
+		s.mu.Unlock()
+		if finalW >= minSidebarCols && s.env.Send != nil {
+			s.env.Send(fmt.Sprintf("/atelier sidebar width %d", finalW))
+		}
+		return true
+	case "\x1b", "\x1b[27u": // Esc -> cancel and restore resizeStartWidth
+		s.mu.Lock()
+		s.cancelResizeLocked()
+		s.prevLines = nil
+		_ = s.paintLocked()
+		s.mu.Unlock()
+		return true
+	}
+	if step != 0 {
+		s.mu.Lock()
+		curW, _ := s.effectiveSidebarWidthLocked(s.cols)
+		if curW <= 0 {
+			curW = s.currentSidebarWidthLocked(defaultSidebarCols)
+		}
+		newW := s.clampResizeWidthLocked(curW + step)
+		if newW != s.sidebarOverride {
+			s.sidebarOverride = newW
+			s.prevLines = nil
+			_ = s.paintLocked()
+		}
+		s.mu.Unlock()
+		return true
+	}
+	return false
+}
+
+// matchesShortcut matches common terminal escape sequences (legacy xterm, SS3,
+// CSI-u / Kitty keyboard protocol, and control bytes) against a normalized
+// shortcut spec like "f6", "ctrl+shift+r", "ctrl+b", "alt+s".
+func matchesShortcut(data, spec string) bool {
+	spec = strings.ToLower(strings.TrimSpace(spec))
+	if spec == "" || data == "" {
+		return false
+	}
+	parts := strings.Split(spec, "+")
+	var ctrl, alt, shift bool
+	key := ""
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		switch p {
+		case "ctrl", "control":
+			ctrl = true
+		case "alt", "meta", "opt", "option":
+			alt = true
+		case "shift":
+			shift = true
+		default:
+			key = p
+		}
+	}
+	if key == "" {
+		return false
+	}
+
+	// Function keys F1..F12 (unmodified).
+	if !ctrl && !alt && !shift {
+		switch key {
+		case "f1":
+			return data == "\x1bOP" || data == "\x1b[11~"
+		case "f2":
+			return data == "\x1bOQ" || data == "\x1b[12~"
+		case "f3":
+			return data == "\x1bOR" || data == "\x1b[13~"
+		case "f4":
+			return data == "\x1bOS" || data == "\x1b[14~"
+		case "f5":
+			return data == "\x1b[15~"
+		case "f6":
+			return data == "\x1b[17~"
+		case "f7":
+			return data == "\x1b[18~"
+		case "f8":
+			return data == "\x1b[19~"
+		case "f9":
+			return data == "\x1b[20~"
+		case "f10":
+			return data == "\x1b[21~"
+		case "f11":
+			return data == "\x1b[23~"
+		case "f12":
+			return data == "\x1b[24~"
+		}
+	}
+
+	// Single ASCII letter keys with modifiers.
+	if len(key) == 1 && key[0] >= 'a' && key[0] <= 'z' {
+		ch := key[0]
+		upper := ch - 'a' + 'A'
+		// CSI-u modifier bitmask: 1 + (shift:1) + (alt:2) + (ctrl:4).
+		mod := 1
+		if shift {
+			mod += 1
+		}
+		if alt {
+			mod += 2
+		}
+		if ctrl {
+			mod += 4
+		}
+		if mod > 1 {
+			// Standard CSI-u forms: ESC [ <lower>;<mod>u, ESC [ <upper>;<mod>u,
+			// and modifyOtherKeys form: ESC [ 27;<mod>;<codepoint>~
+			if data == fmt.Sprintf("\x1b[%d;%du", ch, mod) ||
+				data == fmt.Sprintf("\x1b[%d;%du", upper, mod) ||
+				data == fmt.Sprintf("\x1b[27;%d;%d~", mod, ch) ||
+				data == fmt.Sprintf("\x1b[27;%d;%d~", mod, upper) {
+				return true
+			}
+			// Kitty shifted-key reporting: ESC [ <lower>:<upper>;<mod>u
+			if shift && data == fmt.Sprintf("\x1b[%d:%d;%du", ch, upper, mod) {
+				return true
+			}
+		}
+		// Legacy Ctrl+<letter> (without Shift/Alt): 0x01..0x1A.
+		if ctrl && !alt && !shift {
+			if len(data) == 1 && data[0] == ch-'a'+1 {
+				return true
+			}
+		}
+		// Legacy Alt+<letter>: ESC + letter.
+		if alt && !ctrl {
+			if !shift && len(data) == 2 && data[0] == 0x1b && data[1] == ch {
+				return true
+			}
+			if shift && len(data) == 2 && data[0] == 0x1b && data[1] == upper {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 type sgrMouseEvent struct {
 	button     int
 	x, y       int
@@ -334,7 +647,7 @@ func parseSgrMouseEvent(data string) (sgrMouseEvent, bool) {
 	cb, err1 := strconv.Atoi(parts[0])
 	x, err2 := strconv.Atoi(parts[1])
 	y, err3 := strconv.Atoi(parts[2])
-	if err1 != nil || err2 != nil || err3 != nil {
+	if err1 != nil || err2 != nil || err3 != nil || x < 1 || y < 1 {
 		return sgrMouseEvent{}, false
 	}
 	ev := sgrMouseEvent{
@@ -450,6 +763,10 @@ func (s *session) Close() error {
 		return nil
 	}
 	s.closed = true
+	if s.animStop != nil {
+		close(s.animStop)
+		s.animStop = nil
+	}
 	if s.stopResize != nil {
 		s.stopResize()
 		s.stopResize = nil
@@ -481,8 +798,16 @@ func (s *session) Apply(frame fe.Frame) error {
 	}
 	if footer := s.findFooterLocked(); footer != nil {
 		prevW := s.state.Config.SidebarWidth
+		prevMode := s.state.SidebarMode
+		prevVisible := s.state.SidebarVisible
 		s.state, s.otherStatuses = extractAtelierState(footer.ExtensionStatuses, s.state)
-		if !s.draggingDivider && s.state.Config.SidebarWidth != prevW {
+		if s.state.SidebarMode != prevMode || s.state.SidebarVisible != prevVisible {
+			s.autoCollapsed = false
+			if s.resizing || s.draggingDivider {
+				s.cancelResizeLocked()
+			}
+		}
+		if !s.draggingDivider && !s.resizing && s.state.Config.SidebarWidth != prevW {
 			s.sidebarOverride = 0
 		}
 	}
@@ -598,6 +923,10 @@ func (s *session) renderScreenLocked() []string {
 	workingNode, isWorking := s.hasWorkingLocked()
 
 	sideW, nextAuto := s.effectiveSidebarWidthLocked(cols)
+	if sideW == 0 && (s.resizing || s.draggingDivider) {
+		s.cancelResizeLocked()
+		sideW, nextAuto = s.effectiveSidebarWidthLocked(cols)
+	}
 	s.autoCollapsed = nextAuto
 	mainW := cols - sideW
 
@@ -608,7 +937,7 @@ func (s *session) renderScreenLocked() []string {
 	}
 
 	// Dock lines (editor / selector / settings / working indicator).
-	dockLines := s.renderDockLocked(mainW, workingNode, isWorking)
+	dockLines := s.renderDockLocked(mainW, footer, workingNode, isWorking)
 	maxDock := rows / 2
 	if maxDock < 4 {
 		maxDock = 4
@@ -616,7 +945,6 @@ func (s *session) renderScreenLocked() []string {
 	if len(dockLines) > maxDock {
 		dockLines = dockLines[len(dockLines)-maxDock:]
 	}
-
 	bodyRows := rows - footerRows
 	transcriptBudget := bodyRows - len(dockLines)
 	if transcriptBudget < 1 {
@@ -677,7 +1005,7 @@ func (s *session) renderScreenLocked() []string {
 
 	var sideLines []string
 	if sideW > 0 {
-		sideLines = renderSidebar(sideW, bodyRows, footer, s.state, isWorking, s.now())
+		sideLines = renderSidebar(sideW, bodyRows, s.state, footer, s.otherStatuses, s.resizing || s.draggingDivider, s.now())
 	}
 
 	screen := make([]string, rows)
@@ -690,9 +1018,8 @@ func (s *session) renderScreenLocked() []string {
 		}
 	}
 	if footerRows == 1 {
-		screen[rows-1] = renderStatusRail(cols, footer, s.state, isWorking, s.now())
+		screen[rows-1] = renderStatusRail(cols, s.state, footer, s.otherStatuses, s.now())
 	}
-
 	// Paint overlays on top (preserving host/custom-component SGR styling).
 	if len(s.overlays) > 0 {
 		s.compositeOverlayLocked(screen, cols, rows)
@@ -707,7 +1034,7 @@ func (s *session) renderMainLocked(width int) []string {
 		switch n := item.node.(type) {
 		case fe.Lines:
 			for _, l := range n.Lines {
-				lines = append(lines, truncateANSI(SanitizeHostSGR(l), width))
+				lines = append(lines, wrapANSI(SanitizeHostSGR(l), width)...)
 			}
 		case fe.MarkdownText:
 			if n.Role == fe.RoleUser {
@@ -730,7 +1057,9 @@ func (s *session) renderMainLocked(width int) []string {
 			} else {
 				lines = append(lines, paint(roleDim, "▾ Thought"))
 				for _, l := range strings.Split(strings.ReplaceAll(n.Text, "\r\n", "\n"), "\n") {
-					lines = append(lines, "  "+paint(roleDim, truncatePlain(SanitizeTerminalText(l), max(4, width-2))))
+					for _, wl := range wrapPlain(SanitizeTerminalText(l), max(4, width-2)) {
+						lines = append(lines, "  "+paint(roleDim, wl))
+					}
 				}
 			}
 		case fe.AssistantTurn:
@@ -741,7 +1070,9 @@ func (s *session) renderMainLocked(width int) []string {
 					} else {
 						lines = append(lines, paint(roleDim, "▾ Thought"))
 						for _, l := range strings.Split(strings.ReplaceAll(part.Thinking.Text, "\r\n", "\n"), "\n") {
-							lines = append(lines, "  "+paint(roleDim, truncatePlain(SanitizeTerminalText(l), max(4, width-2))))
+							for _, wl := range wrapPlain(SanitizeTerminalText(l), max(4, width-2)) {
+								lines = append(lines, "  "+paint(roleDim, wl))
+							}
 						}
 					}
 				}
@@ -750,7 +1081,9 @@ func (s *session) renderMainLocked(width int) []string {
 				}
 			}
 			for _, errLine := range n.TerminalError {
-				lines = append(lines, paint(roleError, SanitizeTerminalText(errLine)))
+				for _, wl := range wrapPlain(SanitizeTerminalText(errLine), max(4, width)) {
+					lines = append(lines, paint(roleError, wl))
+				}
 			}
 			lines = append(lines, "")
 		case fe.ToolCard:
@@ -814,7 +1147,9 @@ func (s *session) renderToolCardLocked(n fe.ToolCard, width int) []string {
 			limit = min(len(rawLines), 24)
 		}
 		for _, l := range rawLines[:limit] {
-			out = append(out, "  "+paint(roleDim, "│ ")+paint(roleMuted, truncatePlain(SanitizeTerminalText(l), max(4, width-4))))
+			for _, wl := range wrapPlain(SanitizeTerminalText(l), max(4, width-4)) {
+				out = append(out, "  "+paint(roleDim, "│ ")+paint(roleMuted, wl))
+			}
 		}
 		if len(rawLines) > limit {
 			out = append(out, "  "+paint(roleDim, fmt.Sprintf("… (%d more lines)", len(rawLines)-limit)))
@@ -823,7 +1158,7 @@ func (s *session) renderToolCardLocked(n fe.ToolCard, width int) []string {
 	return out
 }
 
-func (s *session) renderDockLocked(width int, working fe.Working, hasWorking bool) []string {
+func (s *session) renderDockLocked(width int, footer *fe.Footer, working fe.Working, hasWorking bool) []string {
 	var lines []string
 	if hasWorking {
 		msg := SanitizeTerminalText(working.Message)
@@ -832,32 +1167,43 @@ func (s *session) renderDockLocked(width int, working fe.Working, hasWorking boo
 		}
 		lines = append(lines, " "+paint(roleWorking, "◆ "+truncatePlain(msg, max(4, width-3))))
 	}
+	thinkingLevel := ""
+	if footer != nil {
+		thinkingLevel = footer.ThinkingLevel
+	}
+	var headerFn func(int) string
+	if s.state.Enabled && s.state.Config.ShowFooter {
+		headerFn = func(availW int) string {
+			return renderHeaderRail(availW, s.state, footer, s.now())
+		}
+	}
+	editorMaxRows := max(6, s.rows/3)
 	for _, item := range s.dockNodes {
 		switch n := item.node.(type) {
 		case fe.Editor:
-			ruleRole := roleReady
-			if hasWorking {
-				ruleRole = roleWorking
-			}
-			rule := paintTint(ruleRole, strings.Repeat("─", width), 0.45)
-			lines = append(lines, rule)
+			borderRole := composerBorderRole(thinkingLevel, hasWorking || s.state.Activity == "working")
+			innerW := max(4, width-editorFrameChrome)
+			var body []string
+			aboveCount, belowCount := 0, 0
 			if n.Text == "" {
 				ph := SanitizeTerminalText(n.Placeholder)
 				if ph == "" {
 					ph = "Ask anything... (/atelier or F6)"
 				}
-				lines = append(lines, " "+paint(roleAccent, "❯ ")+paintFgBg(cursorFg, cursorBg, " ")+paint(roleDim, truncatePlain(ph, max(4, width-5))))
+				body = []string{paint(roleAccent, "❯ ") + paintFgBg(cursorFg, cursorBg, " ") + paint(roleDim, truncatePlain(ph, max(4, innerW-3)))}
 			} else {
-				edLines := renderEditorWithCursor(n.Text, n.Cursor, max(4, width-4), 6)
+				edLines, above, below := renderEditorWithCursor(n.Text, n.Cursor, max(4, innerW-2), editorMaxRows)
+				aboveCount, belowCount = above, below
+				body = make([]string, 0, len(edLines))
 				for i, l := range edLines {
-					lead := "   "
+					lead := "  "
 					if i == 0 {
-						lead = " " + paint(roleAccent, "❯ ")
+						lead = paint(roleAccent, "❯ ")
 					}
-					lines = append(lines, lead+l)
+					body = append(body, lead+l)
 				}
 			}
-			lines = append(lines, rule)
+			lines = append(lines, renderComposerBox(body, width, borderRole, headerFn, aboveCount, belowCount)...)
 		case fe.Selector:
 			var body []string
 			for _, it := range n.Items {
@@ -892,7 +1238,7 @@ func (s *session) renderDockLocked(width int, working fe.Working, hasWorking boo
 			lines = append(lines, renderFramedModal("Settings", body, width)...)
 		case fe.Lines:
 			for _, l := range n.Lines {
-				lines = append(lines, truncateANSI(SanitizeHostSGR(l), width))
+				lines = append(lines, wrapANSI(SanitizeHostSGR(l), width)...)
 			}
 		}
 	}

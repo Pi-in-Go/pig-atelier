@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -14,45 +15,60 @@ type rgb struct {
 type role string
 
 const (
-	roleAccent  role = "accent"
-	rolePrimary role = "primary"
-	roleMuted   role = "muted"
-	roleDim     role = "dim"
-	roleReady   role = "ready"
-	roleWorking role = "working"
-	roleInput   role = "input"
-	roleOutput  role = "output"
-	roleCache   role = "cache"
-	roleCost    role = "cost"
-	roleContext role = "context"
-	roleSuccess role = "success"
-	roleCaution role = "caution"
-	roleWarning role = "warning"
-	roleError   role = "error"
+	roleAccent     role = "accent"
+	rolePrimary    role = "primary"
+	roleMuted      role = "muted"
+	roleDim        role = "dim"
+	roleReady      role = "ready"
+	roleWorking    role = "working"
+	roleInput      role = "input"
+	roleOutput     role = "output"
+	roleCache      role = "cache"
+	roleCost       role = "cost"
+	roleContext    role = "context"
+	roleMenu       role = "menu"
+	roleSuccess    role = "success"
+	roleCaution    role = "caution"
+	roleWarning    role = "warning"
+	roleError      role = "error"
+	roleChartPink  role = "chartPink"
+	roleChartGreen role = "chartGreen"
+	roleChartGold  role = "chartGold"
 )
 
 // Upstream Pi Atelier truecolor palette (src/palette.ts).
 var paletteRGB = map[role]rgb{
-	roleAccent:  {177, 140, 255},
-	rolePrimary: {212, 212, 212},
-	roleMuted:   {128, 128, 128},
-	roleDim:     {102, 102, 102},
-	roleReady:   {110, 168, 254},
-	roleWorking: {255, 159, 67},
-	roleInput:   {110, 168, 254},
-	roleOutput:  {177, 140, 255},
-	roleCache:   {125, 211, 252},
-	roleCost:    {255, 159, 67},
-	roleContext: {110, 168, 254},
-	roleSuccess: {74, 222, 128},
-	roleCaution: {234, 200, 110},
-	roleWarning: {255, 159, 67},
-	roleError:   {255, 93, 115},
+	roleAccent:     {177, 140, 255},
+	rolePrimary:    {212, 212, 212},
+	roleMuted:      {128, 128, 128},
+	roleDim:        {102, 102, 102},
+	roleReady:      {110, 168, 254},
+	roleWorking:    {255, 159, 67},
+	roleInput:      {110, 168, 254},
+	roleOutput:     {177, 140, 255},
+	roleCache:      {125, 211, 252},
+	roleCost:       {255, 159, 67},
+	roleContext:    {110, 168, 254},
+	roleMenu:       {177, 140, 255},
+	roleSuccess:    {74, 222, 128},
+	roleCaution:    {234, 200, 110},
+	roleWarning:    {255, 159, 67},
+	roleError:      {255, 93, 115},
+	roleChartPink:  {244, 114, 182},
+	roleChartGreen: {74, 222, 128},
+	roleChartGold:  {234, 200, 110},
+}
+
+func noColorEnabled() bool {
+	return os.Getenv("NO_COLOR") != ""
 }
 
 var tintBase = rgb{92, 96, 102}
 
 func paint(r role, text string) string {
+	if noColorEnabled() {
+		return text
+	}
 	c, ok := paletteRGB[r]
 	if !ok {
 		c = paletteRGB[rolePrimary]
@@ -61,6 +77,9 @@ func paint(r role, text string) string {
 }
 
 func paintBold(r role, text string) string {
+	if noColorEnabled() {
+		return "\x1b[1m" + text + "\x1b[22m"
+	}
 	c, ok := paletteRGB[r]
 	if !ok {
 		c = paletteRGB[rolePrimary]
@@ -69,6 +88,9 @@ func paintBold(r role, text string) string {
 }
 
 func paintTint(r role, text string, strength float64) string {
+	if noColorEnabled() {
+		return text
+	}
 	c, ok := paletteRGB[r]
 	if !ok {
 		c = tintBase
@@ -178,10 +200,16 @@ func SanitizeHostSGR(s string) string {
 }
 
 func paintBg(r, g, b uint8, text string) string {
+	if noColorEnabled() {
+		return text
+	}
 	return fmt.Sprintf("\x1b[48;2;%d;%d;%dm%s\x1b[49m", r, g, b, text)
 }
 
 func paintFgBg(fg, bg rgb, text string) string {
+	if noColorEnabled() {
+		return text
+	}
 	return fmt.Sprintf("\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm%s\x1b[0m", fg.r, fg.g, fg.b, bg.r, bg.g, bg.b, text)
 }
 func skipEscapeSeq(s string, i int) int {
@@ -350,4 +378,64 @@ func splitRowANSI(left, right string, width int) string {
 		gap = 1
 	}
 	return fittedLeft + strings.Repeat(" ", gap) + right
+}
+
+// wrapANSI wraps an ANSI-styled string to at most maxWidth visible cells per
+// line while preserving active SGR sequences across wrapped line breaks.
+func wrapANSI(s string, maxWidth int) []string {
+	if maxWidth <= 1 || visibleWidth(s) <= maxWidth {
+		return []string{s}
+	}
+	var out []string
+	var cur strings.Builder
+	var activeSGR strings.Builder
+	curW := 0
+
+	flush := func() {
+		if activeSGR.Len() > 0 {
+			cur.WriteString("\x1b[0m")
+		}
+		out = append(out, cur.String())
+		cur.Reset()
+		if activeSGR.Len() > 0 {
+			cur.WriteString(activeSGR.String())
+		}
+		curW = 0
+	}
+
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b {
+			end := skipEscapeSeq(s, i)
+			seq := s[i:end]
+			cur.WriteString(seq)
+			if len(seq) >= 3 && seq[1] == '[' && seq[len(seq)-1] == 'm' {
+				if seq == "\x1b[0m" || seq == "\x1b[m" {
+					activeSGR.Reset()
+				} else {
+					activeSGR.WriteString(seq)
+				}
+			}
+			i = end
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			i++
+			continue
+		}
+		cw := runeCellWidth(r)
+		if curW+cw > maxWidth && curW > 0 {
+			flush()
+		}
+		cur.WriteRune(r)
+		curW += cw
+		i += size
+	}
+	if cur.Len() > 0 || len(out) == 0 {
+		if activeSGR.Len() > 0 {
+			cur.WriteString("\x1b[0m")
+		}
+		out = append(out, cur.String())
+	}
+	return out
 }

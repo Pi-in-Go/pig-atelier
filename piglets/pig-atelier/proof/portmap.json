@@ -255,8 +255,23 @@
     },
     {
       "id": "module:prefill",
-      "status": "GAP",
-      "why": "Queued-prompt prefill bar is not yet ported into the D91 sidebar."
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pi-atelier/extensions/pi-atelier/extension.go",
+          "symbol": "PrefillSnapshot"
+        },
+        {
+          "file": "piglets/pig-atelier/frontend/layout.go",
+          "symbol": "renderSidebar"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "piglets/pig-atelier/frontend/frontend_test.go",
+          "symbol": "TestRenderStatusRailAndSidebarPanels"
+        }
+      ]
     },
     {
       "id": "module:run-activity",
@@ -676,8 +691,19 @@
     },
     {
       "id": "sidebar-panel:alerts",
-      "status": "GAP",
-      "why": "Dedicated Alerts sidebar panel is not yet rendered separately from Activity/Context warnings."
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "piglets/pig-atelier/frontend/layout.go",
+          "symbol": "renderSidebar"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "piglets/pig-atelier/frontend/frontend_test.go",
+          "symbol": "TestSidebarVerticalOverflowPreservesActivityAndContext"
+        }
+      ]
     },
     {
       "id": "sidebar-panel:todos",
@@ -716,8 +742,19 @@
     },
     {
       "id": "sidebar-panel:prefill",
-      "status": "GAP",
-      "why": "Prefill sidebar panel is not yet ported."
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "piglets/pig-atelier/frontend/layout.go",
+          "symbol": "renderSidebar"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "piglets/pig-atelier/frontend/frontend_test.go",
+          "symbol": "TestSidebarVerticalOverflowPreservesActivityAndContext"
+        }
+      ]
     },
     {
       "id": "sidebar-panel:workspace",

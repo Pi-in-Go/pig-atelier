@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/MichaelKinsy/PiG/extensions/sdk"
 )
@@ -362,6 +363,44 @@ func SaveConfig(path string, cfg Config) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+var configSaveMu sync.Mutex
+
+// SaveUserConfigPatch atomically merges patch into the user config JSON file at
+// userPath without overwriting unrelated keys or baking project-layer overrides
+// into the user file.
+func SaveUserConfigPatch(userPath string, patch map[string]any) error {
+	if userPath == "" {
+		return errors.New("config path is empty")
+	}
+	configSaveMu.Lock()
+	defer configSaveMu.Unlock()
+
+	current := make(map[string]any)
+	if raw, err := readJSONMap(userPath); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	} else if raw != nil {
+		current = raw
+	}
+	for k, v := range patch {
+		current[k] = v
+	}
+	if err := os.MkdirAll(filepath.Dir(userPath), 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(current, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	tmp := userPath + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, userPath)
 }
 
 func readJSONMap(path string) (map[string]any, error) {
