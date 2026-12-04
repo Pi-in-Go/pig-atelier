@@ -1,0 +1,9 @@
+# `pig-atelier-batteries`
+
+Batteries-included fused derivative of [`pig-atelier`](../pig-atelier/README.md) composed via `extends: local:../pig-atelier/piglet.yaml`.
+
+`pig-atelier` stays pure (just `pi-atelier` + the D91 Atelier frontend, matching upstream). `pig-atelier-batteries` inherits all of `pig-atelier` with zero duplicated code and fuses the three companion Go extensions from [`Pi-in-Go/pigpen`](https://github.com/Pi-in-Go/pigpen) so every Atelier sidebar panel and notification hook works out of the box in one single binary:
+
+- **`rpiv-todo`** (`todo` tool + `/todos`) → drives Atelier's **Todos** sidebar panel.
+- **`rpiv-ask-user-question`** (`ask_user_question` tool) → emits `rpiv:ask-user:blocked` to trigger Atelier's **input-requested** completion notifications.
+- **`pi-subagents`** (`subagent`, `bg_wait`, `subagent_supervisor`, `subagents_enable`) → drives Atelier's **Subagents** sidebar panel and `/atelier usage` cost-curve graph.

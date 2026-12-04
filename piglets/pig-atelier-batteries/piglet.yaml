@@ -1,0 +1,25 @@
+name: pig-atelier-batteries
+description: "Batteries-included derivative of pig-atelier on PiG v0.9.0: inherits pig-atelier's D91 frontend, status rail, and activity sidebar via extends:, and fuses rpiv-todo, rpiv-ask-user-question, and pi-subagents into one single binary so Todos, Alerts/input-requested notifications, and Subagents panels work out of the box."
+extends:
+  source: local:../pig-atelier/piglet.yaml
+  version: "^0.1.0"
+release:
+  version: 0.1.0
+build:
+  extensionRealization: fused
+  targets: [linux/amd64, linux/arm64, darwin/arm64, darwin/amd64, windows/amd64]
+packages:
+  todo: git:github.com/Pi-in-Go/pigpen@e31b78cfa6bc35c01af017c3a37911e08edf576a#subdirectory=components/todo
+  ask-user-question: git:github.com/Pi-in-Go/pigpen@e31b78cfa6bc35c01af017c3a37911e08edf576a#subdirectory=components/ask-user-question
+  subagents: git:github.com/Pi-in-Go/pigpen@e31b78cfa6bc35c01af017c3a37911e08edf576a#subdirectory=components/subagents
+  pitui: git:github.com/Pi-in-Go/pigpen@e31b78cfa6bc35c01af017c3a37911e08edf576a#subdirectory=components/pitui
+extensions:
+  - name: rpiv-todo
+    origins: [package:todo]
+    tools: [todo]
+  - name: rpiv-ask-user-question
+    origins: [package:ask-user-question]
+    tools: [ask_user_question]
+  - name: pi-subagents
+    origins: [package:subagents]
+    tools: [bg_wait, subagent, subagent_supervisor, subagents_enable]
