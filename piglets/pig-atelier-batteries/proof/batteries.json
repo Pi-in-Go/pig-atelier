@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "name": "pig-atelier-batteries-tools",
+  "agent": "pig-atelier-batteries",
+  "binary": "pig-atelier-batteries",
+  "protocol": "openai",
+  "model": {
+    "provider": "porter",
+    "id": "porter-1",
+    "name": "Porter 1",
+    "reasoning": true,
+    "contextWindow": 128000,
+    "maxTokens": 4096
+  },
+  "scenarios": [
+    {
+      "id": "batteries-fused-tools-present",
+      "description": "Verifies pig-atelier-batteries exposes fused todo, ask_user_question, subagent, and bg_wait tools.",
+      "prompt": "Reply READY.",
+      "turns": [
+        { "text": "READY" }
+      ],
+      "expect": {
+        "finalTextContains": ["READY"],
+        "toolsPresent": ["todo", "bg_wait", "subagents_enable"]
+      }
+    }
+  ]
+}
