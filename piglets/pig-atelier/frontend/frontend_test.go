@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -603,5 +604,85 @@ func TestMatchesShortcutCtrlShiftRVariants(t *testing.T) {
 	// Key release (:3) must not match.
 	if matchesShortcut("\x1b[114:82;6:3u", "ctrl+shift+r") {
 		t.Error("expected key release event not to match ctrl+shift+r")
+	}
+}
+
+var ansiColorSGRPattern = regexp.MustCompile(`\x1b\[[0-9;:]*?(?:3[0-9]|4[0-9]|9[0-7]|10[0-7])(?:[;:][0-9;:]*)?m`)
+
+func TestNoColorEnvSuppressesAllColorSGR(t *testing.T) {
+	var buf bytes.Buffer
+	f := Frontend()
+	raw, err := f.Open(fe.Env{
+		Out:     &buf,
+		Columns: 120,
+		Getenv: func(k string) string {
+			if k == "NO_COLOR" {
+				return "1"
+			}
+			return ""
+		},
+	})
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	s := raw.(*session)
+	s.rows = 30
+	s.now = func() time.Time { return time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() {
+		_ = s.Close()
+		setNoColor(false)
+	})
+
+	st := defaultAtelierState()
+	st.RunActivity = runActivitySnap{
+		Phase: "working",
+		RecentTools: []toolAct{
+			{ID: "t1", Name: "bash", Summary: "go test", Status: "done"},
+		},
+		CompletedCount: 1,
+	}
+	st.Todos = []todoItem{{ID: 1, Text: "verify NO_COLOR", Status: "in_progress"}}
+	st.WorkspacePulse = workspacePulse{Status: "changed", Branch: "main", Dirty: true}
+	stPayload, _ := json.Marshal(st)
+
+	err = s.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Insert, Region: fe.RegionMain, ID: "hdr", Index: 0, Node: fe.Lines{
+				Lines: []string{
+					"\x1b[38;2;200;150;100mPiG. v0.9.0\x1b[0m",
+					"\x1b[38;5;244mescape interrupt · ctrl+c/ctrl+d\x1b[0m",
+					"\x1b[1;31mbold red\x1b[0m",
+				},
+			}},
+			{Kind: fe.Insert, Region: fe.RegionMain, ID: "md", Index: 1, Node: fe.MarkdownText{
+				Role: fe.RoleAssistant,
+				Text: "# Heading\n\nSome **bold** and `code`.\n\n```go\nfunc main() { return }\n```",
+			}},
+			{Kind: fe.Insert, Region: fe.RegionMain, ID: "tc", Index: 2, Node: fe.ToolCard{
+				Name: "bash", Header: "$ echo hi", Status: fe.ToolDone, Output: "hi",
+			}},
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "ed", Index: 0, Node: fe.Editor{
+				Text: "hello world", Cursor: 5, Sendable: true,
+			}},
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "ft", Index: 1, Node: fe.Footer{
+				ExtensionStatuses: []string{atelierStatePrefix + string(stPayload)},
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Apply failed: %v", err)
+	}
+
+	screen := s.RenderScreen()
+	joined := strings.Join(screen, "\n")
+	if matches := ansiColorSGRPattern.FindAllString(joined, -1); len(matches) > 0 {
+		t.Fatalf("expected 0 ANSI color SGR codes under NO_COLOR=1, found %d: %q", len(matches), matches)
+	}
+	if matches := ansiColorSGRPattern.FindAllString(buf.String(), -1); len(matches) > 0 {
+		t.Fatalf("expected 0 ANSI color SGR codes in painted output under NO_COLOR=1, found %d: %q", len(matches), matches)
+	}
+	plain := SanitizeTerminalText(joined)
+	if !strings.Contains(plain, "PiG. v0.9.0") || !strings.Contains(plain, "escape interrupt") {
+		t.Fatalf("expected host header/hint text preserved under NO_COLOR=1, got:\n%s", plain)
 	}
 }

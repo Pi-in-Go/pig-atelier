@@ -80,14 +80,16 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf dist/staged
-          mkdir -p dist/staged/piglets/pig-atelier/packages
+          mkdir -p dist/staged/piglets/pig-atelier/packages dist/staged/piglets/pig-atelier-batteries
           cp -R piglets/pig-atelier/. dist/staged/piglets/pig-atelier/
           cp -R components/pi-atelier dist/staged/piglets/pig-atelier/packages/pi-atelier
           sed 's|local:\.\./\.\./components/pi-atelier|local:./packages/pi-atelier|g' \
             piglets/pig-atelier/piglet.yaml > dist/staged/piglets/pig-atelier/piglet.yaml
+          cp -R piglets/pig-atelier-batteries/. dist/staged/piglets/pig-atelier-batteries/
           ./.pig-bin/pig piglet validate dist/staged/piglets/pig-atelier/piglet.yaml
+          ./.pig-bin/pig piglet validate dist/staged/piglets/pig-atelier-batteries/piglet.yaml
 
-      - name: Build fused Piglet binary (linux/amd64)
+      - name: Build fused Piglet binaries (linux/amd64)
         env:
           PIG_HOME: ${{ runner.temp }}/pig-home
           PIG_SOURCE_ROOT: ${{ github.workspace }}/.pig-src
@@ -97,4 +99,8 @@ jobs:
             --format binary \
             --targets linux/amd64 \
             --out dist/pig-atelier
-          ls -lh dist/pig-atelier
+          ./.pig-bin/pig piglet build dist/staged/piglets/pig-atelier-batteries/piglet.yaml \
+            --format binary \
+            --targets linux/amd64 \
+            --out dist/pig-atelier-batteries
+          ls -lh dist/pig-atelier dist/pig-atelier-batteries

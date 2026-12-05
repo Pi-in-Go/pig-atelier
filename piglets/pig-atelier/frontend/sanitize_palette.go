@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 )
@@ -61,19 +62,96 @@ var paletteRGB = map[role]rgb{
 }
 
 var (
-	noColorOnce sync.Once
-	noColorVal  bool
-	noMouseOnce sync.Once
-	noMouseVal  bool
+	noColorState atomic.Int32 // 0 = unset (fallback to os.Getenv), 1 = false, 2 = true
+	noMouseOnce  sync.Once
+	noMouseVal   bool
 )
 
-func noColorEnabled() bool {
-	noColorOnce.Do(func() {
-		noColorVal = os.Getenv("NO_COLOR") != ""
-	})
-	return noColorVal
+func setNoColor(enabled bool) {
+	if enabled {
+		noColorState.Store(2)
+	} else {
+		noColorState.Store(1)
+	}
 }
 
+func noColorEnabled() bool {
+	switch noColorState.Load() {
+	case 2:
+		return true
+	case 1:
+		return false
+	default:
+		return os.Getenv("NO_COLOR") != ""
+	}
+}
+
+// stripColorSGR removes color-setting SGR parameters (30-39, 40-49, 90-97,
+// 100-107, 38;... / 48;... / 58;...) from an ANSI SGR sequence while keeping
+// non-color attributes (e.g. reset 0, bold 1, dim 2, italic 3, underline 4,
+// inverse 7, 22-27) intact. If no parameters remain, it returns "".
+func stripColorSGR(seq string) string {
+	if len(seq) < 3 || seq[0] != 0x1b || seq[1] != '[' || seq[len(seq)-1] != 'm' {
+		return ""
+	}
+	inner := seq[2 : len(seq)-1]
+	if inner == "" {
+		return seq
+	}
+	parts := strings.Split(inner, ";")
+	kept := make([]string, 0, len(parts))
+	for i := 0; i < len(parts); i++ {
+		p := parts[i]
+		if p == "" {
+			kept = append(kept, p)
+			continue
+		}
+		// Colon-separated extended color subparameters like 38:2:... / 48:5:... / 58:...
+		if colon := strings.IndexByte(p, ':'); colon >= 0 {
+			head := p[:colon]
+			if head == "38" || head == "48" || head == "58" {
+				continue
+			}
+			kept = append(kept, p)
+			continue
+		}
+		n := 0
+		valid := true
+		for k := range len(p) {
+			if p[k] < '0' || p[k] > '9' {
+				valid = false
+				break
+			}
+			n = n*10 + int(p[k]-'0')
+		}
+		if !valid {
+			continue
+		}
+		switch {
+		case n == 38 || n == 48 || n == 58:
+			// Extended foreground/background/underline color:
+			// 38;5;N (skip 2) or 38;2;R;G;B (skip 4)
+			if i+1 < len(parts) {
+				switch parts[i+1] {
+				case "5":
+					i += 2
+				case "2":
+					i += 4
+				default:
+					i++
+				}
+			}
+		case (n >= 30 && n <= 39) || (n >= 40 && n <= 49) || (n >= 90 && n <= 97) || (n >= 100 && n <= 107) || n == 59:
+			// Standard/bright/default FG/BG/underline color: drop.
+		default:
+			kept = append(kept, p)
+		}
+	}
+	if len(kept) == 0 {
+		return ""
+	}
+	return "\x1b[" + strings.Join(kept, ";") + "m"
+}
 func noMouseEnabled() bool {
 	noMouseOnce.Do(func() {
 		noMouseVal = os.Getenv("PIG_ATELIER_NO_MOUSE") == "1"
@@ -187,7 +265,11 @@ func SanitizeHostSGR(s string) string {
 					j++
 				}
 				if j < len(s) && s[j] == 'm' {
-					b.WriteString(s[i : j+1])
+					seq := s[i : j+1]
+					if noColorEnabled() {
+						seq = stripColorSGR(seq)
+					}
+					b.WriteString(seq)
 					i = j + 1
 					continue
 				}

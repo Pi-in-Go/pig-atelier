@@ -36,6 +36,11 @@ func (f *atelierFrontend) Open(env fe.Env) (fe.Session, error) {
 	if env.Getenv != nil && env.Getenv("PIG_ATELIER_STOCK_TUI") == "1" {
 		return nil, nil
 	}
+	if env.Getenv != nil {
+		setNoColor(env.Getenv("NO_COLOR") != "")
+	} else {
+		setNoColor(os.Getenv("NO_COLOR") != "")
+	}
 	cols := env.Columns
 	rows := 24
 	ttyFD, hasTTY := ttyFileDescriptor(env.Out)
