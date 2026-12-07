@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"fmt"
 	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
+	ternfe "github.com/MichaelKinsy/pigpen/piglets/pig-tern/frontend"
 	"io"
 	"os"
 	"strconv"
@@ -27,7 +28,7 @@ import (
 )
 
 func Frontend() fe.Frontend {
-	return &atelierFrontend{}
+	return ternfe.Or(newAtelierNativeFrontend(), &atelierFrontend{})
 }
 
 type atelierFrontend struct{}
