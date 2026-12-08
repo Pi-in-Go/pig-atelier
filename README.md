@@ -1,34 +1,66 @@
-# pig-atelier
+<h1 align="center">pig-atelier</h1>
 
-A clean Go port of [michaelmjhhhh/pi-atelier](https://github.com/michaelmjhhhh/pi-atelier) (commit `6ebcd0279c`, v0.22.0+, MIT) for [PiG v0.9.0](https://github.com/MichaelKinsy/PiG), packaged as a standalone component and a fused D91 Piglet.
+<p align="center">
+  Go port of pi-atelier for PiG with a responsive status rail and live activity sidebar.
+</p>
 
-## Structure
+<p align="center">
+  <a href="https://github.com/Pi-in-Go/pig-atelier/actions/workflows/ci.yml"><img src="https://github.com/Pi-in-Go/pig-atelier/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <img src="https://img.shields.io/badge/Go-1.26+-00ADD8" alt="Go: 1.26+">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="License: MIT"></a>
+  <br>
+  <a href="https://github.com/michaelmjhhhh/pi-atelier"><img src="https://img.shields.io/badge/Upstream-pi--atelier%20v0.22.0+-8A2BE2" alt="Upstream: pi-atelier v0.22.0+"></a>
+  <a href="https://pi-in-go.dev"><img src="https://img.shields.io/badge/PiG-pi--in--go.dev-25c99b" alt="PiG: pi-in-go.dev"></a>
+</p>
 
-- `components/pi-atelier/` - Go PiG extension (`github.com/MichaelKinsy/PiG/extensions/sdk v0.9.0`) managing persistent `pi-atelier.json` config (via `sdk.AgentDir()`), live run/tool activity tracking, TTFT/TPS response speed metrics, read-only Git workspace pulse, TODO normalization, session goal/recap entries, macOS/Windows completion notifications, and `/atelier` commands.
-- `piglets/pig-atelier/` - Fused Piglet manifest (`piglet.yaml`) and native D91 Go frontend rendering Atelier's responsive status rail (with response speed shown by default) and live right-hand activity sidebar.
-- `components/pi-atelier/port/PORT.md` - Module-by-module port map covering ported and deferred upstream surfaces.
+---
+
+`pig-atelier` ports [michaelmjhhhh/pi-atelier](https://github.com/michaelmjhhhh/pi-atelier) (commit `6ebcd0279c`, MIT) to [PiG](https://github.com/MichaelKinsy/PiG) as a standalone extension package and fused Piglet binary.
+
+## Build and run
+
+Requires Go 1.26+ and a matching `pig` binary.
+
+```sh
+mkdir -p dist/staged/piglets/pig-atelier/packages
+cp -R piglets/pig-atelier/. dist/staged/piglets/pig-atelier/
+cp -R components/pi-atelier dist/staged/piglets/pig-atelier/packages/pi-atelier
+sed 's|local:\.\./\.\./components/pi-atelier|local:./packages/pi-atelier|g' \
+  piglets/pig-atelier/piglet.yaml > dist/staged/piglets/pig-atelier/piglet.yaml
+
+pig piglet validate dist/staged/piglets/pig-atelier/piglet.yaml
+pig piglet build dist/staged/piglets/pig-atelier/piglet.yaml --format binary --out ./pig-atelier
+./pig-atelier
+```
 
 ## Commands
 
+| Command | Purpose |
+| --- | --- |
+| `/atelier` (or `F6`) | Open the Pi Atelier Control Center |
+| `/atelier settings [general\|rail\|sidebar\|recap]` | Configure rail, sidebar, and recap options |
+| `/atelier display` | Open status rail settings |
+| `/atelier preset <editorial\|minimal\|classic>` | Switch visual preset |
+| `/atelier sidebar [auto\|manual\|on\|off\|tools\|width <28-72>\|anchor <top\|bottom>\|style <framed\|minimal>]` | Control the activity sidebar |
+| `/atelier goal <text>` | Set or clear the session goal |
+| `/atelier usage` | Show tool activity summary |
+| `/atelier enable\|disable` | Toggle Pi Atelier |
+
+## Layout
+
 ```text
-/atelier                              open the Pi Atelier Control Center (or press F6)
-/atelier settings [general|rail|sidebar|recap]
-/atelier display                      open Status rail settings
-/atelier preset <editorial|minimal|classic>
-/atelier sidebar [auto|manual|on|off|tools|width <28-72>|anchor <top|bottom>|style <framed|minimal>]
-/atelier goal <text>                  set the session goal (empty clears; "auto" marks regenerate)
-/atelier usage                        show tool activity summary
-/atelier enable|disable               enable or disable Pi Atelier
+components/pi-atelier/        Go extension (config, metrics, git pulse, notifications, /atelier)
+piglets/pig-atelier/          Piglet manifest, terminal frontend, PARITY.md, proof/
+piglets/pig-atelier-batteries/ Extended Piglet composition
 ```
 
-## Development
+## Test
 
 ```sh
-gofmt -l components piglets
-go -C components/pi-atelier/extensions/pi-atelier test -count=1 -race ./...
-go -C piglets/pig-atelier/frontend test -count=1 -race ./...
+go -C components/pi-atelier/extensions/pi-atelier test -count=1 ./...
+go -C piglets/pig-atelier/frontend test -count=1 ./...
 ```
 
-## License
+## Upstream and license
 
-MIT. See [LICENSE](LICENSE), [components/pi-atelier/CREDITS.md](components/pi-atelier/CREDITS.md), and [piglets/pig-atelier/CREDITS.md](piglets/pig-atelier/CREDITS.md).
+Unofficial Go port of [michaelmjhhhh/pi-atelier](https://github.com/michaelmjhhhh/pi-atelier). Licensed under [MIT](LICENSE); see [`components/pi-atelier/CREDITS.md`](components/pi-atelier/CREDITS.md) and [`components/pi-atelier/provenance.json`](components/pi-atelier/provenance.json).
