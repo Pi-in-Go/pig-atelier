@@ -506,9 +506,9 @@ func (r *Runtime) onSessionStart(ctx sdk.Context) {
 			userPath = p
 		}
 	}
-	projectTrusted := false
-	if trusted, err := ctx.IsProjectTrusted(); err == nil {
-		projectTrusted = trusted
+	projectTrusted := isProjectExplicitlyTrusted(ctx)
+	if !projectTrusted {
+		projectPath = ""
 	}
 	cfg, warnings := LoadConfigFromPaths(userPath, projectPath, projectTrusted)
 	for _, w := range warnings {

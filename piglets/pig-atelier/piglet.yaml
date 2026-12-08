@@ -17,5 +17,10 @@ slots:
 discovery:
   extensions: [user, workspace]
   skills: [user, workspace]
+contextFiles: trusted-only
+projectTrust:
+  paths:
+    - .pi/pi-atelier.json
+    - .pi/subagents/artifacts
 settings:
   quietStartup: true
