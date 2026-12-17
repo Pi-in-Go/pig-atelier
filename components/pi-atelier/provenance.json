@@ -8,11 +8,12 @@
       "name": "pi-atelier",
       "authors": ["Michael"],
       "url": "https://github.com/michaelmjhhhh/pi-atelier",
-      "revision": "6ebcd0279c0344dbdd02046f486eec6b55c388d9",
+      "revision": "13f5091960a8051fcc391c66b17717fcd867b671",
       "path": "extensions/pi-atelier",
       "license": "MIT",
       "licenseFile": "licenses/pi-atelier-LICENSE",
-      "attributionFile": "CREDITS.md"
+      "attributionFile": "CREDITS.md",
+      "notes": "Extension-side #150 (sidebarMeters config, /atelier sidebar meters, and Settings Workspace preference) synced to 13f5091960a8; frontend sidebar rendering (#146-#150) remains pinned at 6ebcd0279c03 in piglets/pig-atelier/provenance.json pending #206."
     }
   ]
 }

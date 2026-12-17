@@ -1,0 +1,10 @@
+{
+  "featured": false,
+  "updatedAt": "2026-12-13",
+  "languages": ["go"],
+  "notes": [
+    "An unofficial Go homage to michaelmjhhhh/pi-atelier on PiG v0.9.5. Not affiliated with or endorsed by the upstream author. Extension config/menu/settings-workspace (#150 sidebarMeters) is synced to commit 13f5091960a8051fcc391c66b17717fcd867b671 while the D91 frontend slot stays pinned to v0.22.0 (6ebcd0279c0344dbdd02046f486eec6b55c388d9); PARITY.md lists every ported and designed-out surface.",
+    "Fuses components/pi-atelier and the native D91 frontend (piglets/pig-atelier/frontend) into a single binary with responsive status rail (editorial, minimal, classic presets), live activity sidebar, git workspace pulse, session recap, completion notifications, and /atelier or F6 Control Center overlays.",
+    "Loads user and trusted-project pi-atelier.json configurations strictly read-only on startup while preserving user-only UI keys (sidebarWidth, sidebarStyle, sidebarMeters, sidebarAnchor, reserveSidebarToolRows, completionNotifications, showSidebarOnStartup)."
+  ]
+}
