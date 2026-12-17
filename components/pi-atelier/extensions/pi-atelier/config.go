@@ -10,7 +10,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 const (
@@ -43,6 +43,13 @@ type SidebarStyle string
 const (
 	SidebarStyleFramed  SidebarStyle = "framed"
 	SidebarStyleMinimal SidebarStyle = "minimal"
+)
+
+type SidebarMeters string
+
+const (
+	SidebarMetersClassic  SidebarMeters = "classic"
+	SidebarMetersGradient SidebarMeters = "gradient"
 )
 
 type SidebarAnchor string
@@ -153,6 +160,7 @@ type Config struct {
 	ShowSidebarOnStartup    bool                      `json:"showSidebarOnStartup"`
 	SidebarWidth            int                       `json:"sidebarWidth"`
 	SidebarStyle            SidebarStyle              `json:"sidebarStyle"`
+	SidebarMeters           SidebarMeters             `json:"sidebarMeters"`
 	SidebarAnchor           SidebarAnchor             `json:"sidebarAnchor"`
 	ReserveSidebarToolRows  bool                      `json:"reserveSidebarToolRows"`
 	SidebarPanelLayout      []SidebarPanelLayoutEntry `json:"sidebarPanelLayout"`
@@ -184,6 +192,7 @@ func DefaultConfig() Config {
 		ShowSidebarOnStartup:    true,
 		SidebarWidth:            DefaultSidebarWidth,
 		SidebarStyle:            SidebarStyleFramed,
+		SidebarMeters:           SidebarMetersClassic,
 		SidebarAnchor:           SidebarAnchorTop,
 		ReserveSidebarToolRows:  false,
 		SidebarPanelLayout:      DefaultSidebarPanelLayout(),
@@ -443,6 +452,7 @@ var userOnlyKeys = map[string]bool{
 	"showSidebarOnStartup":    true,
 	"sidebarWidth":            true,
 	"sidebarStyle":            true,
+	"sidebarMeters":           true,
 	"sidebarAnchor":           true,
 	"reserveSidebarToolRows":  true,
 	"completionNotifications": true,
@@ -533,6 +543,16 @@ func applyConfigMap(cfg *Config, raw map[string]any, allowUserOnly bool, warning
 			}
 		}
 	}
+	if allowed("sidebarMeters") {
+		if v, ok := raw["sidebarMeters"].(string); ok {
+			switch SidebarMeters(v) {
+			case SidebarMetersClassic, SidebarMetersGradient:
+				cfg.SidebarMeters = SidebarMeters(v)
+			default:
+				*warnings = append(*warnings, fmt.Sprintf("Unknown sidebarMeters: %s", v))
+			}
+		}
+	}
 	if allowed("sidebarAnchor") {
 		if v, ok := raw["sidebarAnchor"].(string); ok {
 			switch SidebarAnchor(v) {
@@ -599,6 +619,9 @@ func normalizeConfig(cfg *Config) {
 	cfg.CurrencyDecimals = clampInt(cfg.CurrencyDecimals, 0, MaxCurrencyDecimals)
 	if cfg.SidebarStyle != SidebarStyleFramed && cfg.SidebarStyle != SidebarStyleMinimal {
 		cfg.SidebarStyle = SidebarStyleFramed
+	}
+	if cfg.SidebarMeters != SidebarMetersClassic && cfg.SidebarMeters != SidebarMetersGradient {
+		cfg.SidebarMeters = SidebarMetersClassic
 	}
 	if cfg.SidebarAnchor != SidebarAnchorTop && cfg.SidebarAnchor != SidebarAnchorBottom {
 		cfg.SidebarAnchor = SidebarAnchorTop

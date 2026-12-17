@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 const (
@@ -1223,8 +1223,21 @@ func (r *Runtime) handleSidebarCommand(ctx sdk.Context, args []string) error {
 		}
 		r.publish(ctx)
 		ctx.Notify("Sidebar style: "+args[1], "info")
+	case "meters":
+		if len(args) != 2 || (args[1] != "classic" && args[1] != "gradient") {
+			ctx.Notify("Usage: /atelier sidebar meters <classic|gradient>", "warning")
+			return nil
+		}
+		r.mu.Lock()
+		r.config.SidebarMeters = SidebarMeters(args[1])
+		r.mu.Unlock()
+		if err := r.SaveUserConfigPatch(map[string]any{"sidebarMeters": args[1]}); err != nil {
+			ctx.Notify(fmt.Sprintf("Could not save setting: %v", err), "warning")
+		}
+		r.publish(ctx)
+		ctx.Notify("Sidebar meters: "+args[1], "info")
 	default:
-		ctx.Notify("Usage: /atelier sidebar [toggle|auto|manual|on|off|tools|width|anchor|style]", "warning")
+		ctx.Notify("Usage: /atelier sidebar [toggle|auto|manual|on|off|tools|width|anchor|style|meters]", "warning")
 	}
 	return nil
 }

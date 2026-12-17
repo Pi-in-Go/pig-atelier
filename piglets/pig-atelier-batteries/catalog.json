@@ -1,0 +1,9 @@
+{
+  "featured": false,
+  "updatedAt": "2026-12-13",
+  "languages": ["go"],
+  "notes": [
+    "Batteries-included derivative of pig-atelier on PiG v0.9.5: inherits pig-atelier's D91 frontend, status rail, and activity sidebar via extends: local:../pig-atelier/piglet.yaml.",
+    "Bundles rpiv-todo (todo tool), rpiv-ask-user-question (ask_user_question tool), and pi-subagents (bg_wait, subagent, subagent_supervisor, subagents_enable tools) with pitui into a single fused binary so the Todos, Alerts, and Subagents sidebar panels work out of the box."
+  ]
+}

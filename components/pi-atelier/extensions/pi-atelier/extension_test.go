@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 func TestDefaultConfigMatchesUpstream6ebcd02(t *testing.T) {
@@ -335,5 +335,60 @@ func TestCompact60x18OverlaysKeepBordersAndResetFeedbackChecksDirty(t *testing.T
 	}
 	if !strings.Contains(ccLines[0], "╭") || !strings.Contains(ccLines[len(ccLines)-1], "╰") {
 		t.Fatalf("expected ControlCenterOverlay borders intact:\nfirst=%q\nlast=%q", ccLines[0], ccLines[len(ccLines)-1])
+	}
+}
+
+func TestSidebarMetersConfigUserOnlyAndWorkspaceToggle(t *testing.T) {
+	dir := t.TempDir()
+	userCfg := filepath.Join(dir, "user.json")
+	projCfg := filepath.Join(dir, "project.json")
+
+	// Default is classic.
+	if got := DefaultConfig().SidebarMeters; got != SidebarMetersClassic {
+		t.Fatalf("DefaultConfig().SidebarMeters = %q, want classic", got)
+	}
+
+	// Project config cannot override user-only sidebarMeters.
+	if err := os.WriteFile(userCfg, []byte(`{"sidebarMeters":"classic"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(projCfg, []byte(`{"sidebarMeters":"gradient"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, warns := LoadConfigFromPaths(userCfg, projCfg, true)
+	if len(warns) != 0 {
+		t.Fatalf("unexpected warnings: %v", warns)
+	}
+	if loaded.SidebarMeters != SidebarMetersClassic {
+		t.Fatalf("project layer overrode user-only sidebarMeters: got %q, want classic", loaded.SidebarMeters)
+	}
+
+	// Invalid value warns and falls back to classic.
+	if err := os.WriteFile(userCfg, []byte(`{"sidebarMeters":"neon"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, warns = LoadConfigFromPaths(userCfg, "", false)
+	if loaded.SidebarMeters != SidebarMetersClassic {
+		t.Fatalf("invalid sidebarMeters = %q, want classic fallback", loaded.SidebarMeters)
+	}
+	if len(warns) != 1 || !strings.Contains(warns[0], "sidebarMeters") {
+		t.Fatalf("expected warning for invalid sidebarMeters, got %v", warns)
+	}
+
+	// Settings Workspace Sidebar -> Meters toggles classic <-> gradient and persists.
+	wsCfg := filepath.Join(dir, "ws.json")
+	rt := NewRuntime(wsCfg, time.Now, nil, nil)
+	ws := NewSettingsWorkspaceOverlay(rt, nil, "sidebar")
+	_, _ = ws.HandleInput("\x1b[B") // -> Width
+	_, _ = ws.HandleInput("\x1b[B") // -> Style
+	_, _ = ws.HandleInput("\x1b[B") // -> Meters
+	_, _ = ws.HandleInput("\r")     // toggle classic -> gradient
+
+	if got := rt.Snapshot().Config.SidebarMeters; got != SidebarMetersGradient {
+		t.Fatalf("SidebarMeters after Enter = %q, want gradient", got)
+	}
+	persisted, warns := LoadConfigFromPaths(wsCfg, "", false)
+	if len(warns) > 0 || persisted.SidebarMeters != SidebarMetersGradient {
+		t.Fatalf("persisted SidebarMeters = %q (warns=%v), want gradient", persisted.SidebarMeters, warns)
 	}
 }
