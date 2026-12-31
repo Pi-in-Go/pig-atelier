@@ -9,10 +9,10 @@ build:
   extensionRealization: fused
   targets: [linux/amd64, linux/arm64, darwin/arm64, darwin/amd64, windows/amd64]
 packages:
-  todo: git:github.com/Pi-in-Go/pigpen@8de8c07788219b08d729a708dabb9a2e077bdc7b#subdirectory=components/todo
-  ask-user-question: git:github.com/Pi-in-Go/pigpen@8de8c07788219b08d729a708dabb9a2e077bdc7b#subdirectory=components/ask-user-question
-  subagents: git:github.com/Pi-in-Go/pigpen@8de8c07788219b08d729a708dabb9a2e077bdc7b#subdirectory=components/subagents
-  pitui: git:github.com/Pi-in-Go/pigpen@8de8c07788219b08d729a708dabb9a2e077bdc7b#subdirectory=components/pitui
+  todo: git:github.com/Pi-in-Go/pigpen@2b4d56d2fb3c01cfc4db467844d1db939bc623b4#subdirectory=components/todo
+  ask-user-question: git:github.com/Pi-in-Go/pigpen@2b4d56d2fb3c01cfc4db467844d1db939bc623b4#subdirectory=components/ask-user-question
+  subagents: git:github.com/Pi-in-Go/pigpen@2b4d56d2fb3c01cfc4db467844d1db939bc623b4#subdirectory=components/subagents
+  pitui: git:github.com/Pi-in-Go/pigpen@2b4d56d2fb3c01cfc4db467844d1db939bc623b4#subdirectory=components/pitui
 extensions:
   - name: rpiv-todo
     origins: [package:todo]
@@ -22,4 +22,4 @@ extensions:
     tools: [ask_user_question]
   - name: pi-subagents
     origins: [package:subagents]
-    tools: [bg_wait, subagent, subagent_supervisor, subagents_enable]
+    tools: [subagent, subagent_agents, subagent_reply, subagent_resume, subagent_status, subagent_steer, subagent_stop, subagent_wait]

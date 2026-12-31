@@ -15,14 +15,14 @@
   "scenarios": [
     {
       "id": "batteries-fused-tools-present",
-      "description": "Verifies pig-atelier-batteries exposes fused todo, ask_user_question, subagent, and bg_wait tools.",
+      "description": "Verifies pig-atelier-batteries exposes fused todo, ask_user_question, and pi-subagents v0.91.0 tools.",
       "prompt": "Reply READY.",
       "turns": [
         { "text": "READY" }
       ],
       "expect": {
         "finalTextContains": ["READY"],
-        "toolsPresent": ["todo", "bg_wait", "subagents_enable"]
+        "toolsPresent": ["todo", "subagent", "subagent_wait"]
       }
     }
   ]

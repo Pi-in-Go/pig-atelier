@@ -32,8 +32,18 @@ var (
 	subagentMetaSuffixPattern    = regexp.MustCompile(`^(_\d+)?_meta\.json$`)
 	subagentSafeAgentCharPattern = regexp.MustCompile(`[^\w.-]`)
 	subagentSafeUserPattern      = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
-	subagentToolsSet             = map[string]struct{}{"subagent": {}, "bg_wait": {}}
-	subagentTerminalStatesSet    = map[string]struct{}{
+	subagentToolsSet             = map[string]struct{}{
+		"subagent":        {},
+		"subagent_agents": {},
+		"subagent_reply":  {},
+		"subagent_resume": {},
+		"subagent_status": {},
+		"subagent_steer":  {},
+		"subagent_stop":   {},
+		"subagent_wait":   {},
+		"bg_wait":         {},
+	}
+	subagentTerminalStatesSet = map[string]struct{}{
 		"complete":    {},
 		"completed":   {},
 		"failed":      {},

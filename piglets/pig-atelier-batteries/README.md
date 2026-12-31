@@ -6,4 +6,4 @@ Batteries-included fused derivative of [`pig-atelier`](../pig-atelier/README.md)
 
 - **`rpiv-todo`** (`todo` tool + `/todos`) → drives Atelier's **Todos** sidebar panel.
 - **`rpiv-ask-user-question`** (`ask_user_question` tool) → emits `rpiv:ask-user:blocked` to trigger Atelier's **input-requested** completion notifications.
-- **`pi-subagents`** (`subagent`, `bg_wait`, `subagent_supervisor`, `subagents_enable`) → drives Atelier's **Subagents** sidebar panel and `/atelier usage` cost-curve graph.
+- **`pi-subagents`** (`subagent`, `subagent_agents`, `subagent_reply`, `subagent_resume`, `subagent_status`, `subagent_steer`, `subagent_stop`, `subagent_wait`) → drives Atelier's **Subagents** sidebar panel and `/atelier usage` cost-curve graph.
