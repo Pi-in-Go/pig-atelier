@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
-	"github.com/MichaelKinsy/PiG/extensions/sdk/tui"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/extensions/sdk/tui"
 )
 
 // workspaceTab identifies one of the 4 tabs in Pi Atelier's Settings Workspace
@@ -175,6 +175,7 @@ var wsPreferenceLabels = map[string]string{
 	"sb-startup":    "Show at startup",
 	"sb-width":      "Width",
 	"sb-style":      "Style",
+	"sb-meters":     "Meters",
 	"sb-anchor":     "Anchor",
 	"sb-reserve":    "Reserve tool rows",
 	"sb-tools":      "Show tool names",
@@ -190,6 +191,7 @@ var wsPreferenceDescriptions = map[string]string{
 	"sb-startup":    "Show the sidebar when Pi starts.",
 	"sb-width":      "Sidebar column width (28–72 cols). Press ←/→ to step or Enter to cycle.",
 	"sb-style":      "Framed panels with lit borders, or quiet headings without frames.",
+	"sb-meters":     "Classic bars, or a green-to-red gradient bar for the Context meter.",
 	"sb-anchor":     "Stack panels from the top, or rest them on the footer so growth pushes up.",
 	"sb-reserve":    "Activity keeps three tool rows, blank until tools run, so its height holds between runs.",
 	"sb-tools":      "List active tool names in the sidebar Tools panel.",
@@ -330,6 +332,7 @@ func (w *SettingsWorkspaceOverlay) rowsForTab(t workspaceTab) []wsRow {
 			{kind: wsRowPreference, id: "sb-startup"},
 			{kind: wsRowPreference, id: "sb-width"},
 			{kind: wsRowPreference, id: "sb-style"},
+			{kind: wsRowPreference, id: "sb-meters"},
 			{kind: wsRowPreference, id: "sb-anchor"},
 			{kind: wsRowPreference, id: "sb-reserve"},
 			{kind: wsRowPreference, id: "sb-tools"},
@@ -678,6 +681,15 @@ func (w *SettingsWorkspaceOverlay) togglePreference(id string) {
 		w.savedCfg.SidebarStyle = w.draftCfg.SidebarStyle
 		patch["sidebarStyle"] = string(w.draftCfg.SidebarStyle)
 		w.setFeedback("Sidebar style: "+wsSidebarStyleLabel(w.draftCfg.SidebarStyle), "info")
+	case "sb-meters":
+		if w.draftCfg.SidebarMeters == SidebarMetersGradient {
+			w.draftCfg.SidebarMeters = SidebarMetersClassic
+		} else {
+			w.draftCfg.SidebarMeters = SidebarMetersGradient
+		}
+		w.savedCfg.SidebarMeters = w.draftCfg.SidebarMeters
+		patch["sidebarMeters"] = string(w.draftCfg.SidebarMeters)
+		w.setFeedback("Sidebar meters: "+wsSidebarMetersLabel(w.draftCfg.SidebarMeters), "info")
 	case "sb-anchor":
 		if w.draftCfg.SidebarAnchor == SidebarAnchorTop {
 			w.draftCfg.SidebarAnchor = SidebarAnchorBottom
@@ -1457,6 +1469,8 @@ func (w *SettingsWorkspaceOverlay) preferenceValue(id string) string {
 		return fmt.Sprintf("%d cols", w.draftCfg.SidebarWidth)
 	case "sb-style":
 		return wsSidebarStyleLabel(w.draftCfg.SidebarStyle)
+	case "sb-meters":
+		return wsSidebarMetersLabel(w.draftCfg.SidebarMeters)
 	case "sb-anchor":
 		return wsSidebarAnchorLabel(w.draftCfg.SidebarAnchor)
 	case "sb-reserve":
@@ -2059,6 +2073,13 @@ func wsSidebarStyleLabel(s SidebarStyle) string {
 		return "Minimal"
 	}
 	return "Framed"
+}
+
+func wsSidebarMetersLabel(m SidebarMeters) string {
+	if m == SidebarMetersGradient {
+		return "Gradient"
+	}
+	return "Classic"
 }
 
 func wsSidebarAnchorLabel(a SidebarAnchor) string {

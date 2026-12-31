@@ -11,30 +11,30 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // testTrustHost speaks the PiG extension protocol over net.Pipe so tests can
 // drive Extension() end-to-end with a real sdk.Context answering
-// projectTrustState ("trusted", "refused", "undecided") or an old-host error.
+// isProjectTrusted (true/false) or an old-host error.
 type testTrustHost struct {
 	t             *testing.T
 	conn          net.Conn
 	done          chan error
-	trustState    string // "trusted", "refused", "undecided"
-	oldHost       bool   // rejects projectTrustState as unknown method
+	trusted       bool
+	oldHost       bool // rejects isProjectTrusted as unknown method
 	eventHandlers map[string]int
 	statuses      map[string]string
 }
 
-func startTestTrustHost(t *testing.T, cwd, trustState string, oldHost bool) *testTrustHost {
+func startTestTrustHost(t *testing.T, cwd string, trusted, oldHost bool) *testTrustHost {
 	t.Helper()
 	c1, c2 := net.Pipe()
 	h := &testTrustHost{
 		t:             t,
 		conn:          c1,
 		done:          make(chan error, 1),
-		trustState:    trustState,
+		trusted:       trusted,
 		oldHost:       oldHost,
 		eventHandlers: make(map[string]int),
 		statuses:      make(map[string]string),
@@ -172,16 +172,12 @@ func (h *testTrustHost) handleCallFrame(f map[string]any) {
 	var callErr map[string]any
 
 	switch method {
-	case "projectTrustState":
-		if h.oldHost {
-			callErr = map[string]any{"code": "unknown_method", "message": "unknown host method: projectTrustState"}
-		} else {
-			result = map[string]any{"state": h.trustState}
-		}
 	case "isProjectTrusted":
-		// Even if an older host reports isProjectTrusted=true (e.g. undecided
-		// project with no .pig files), the extension must NOT rely on it.
-		result = map[string]any{"trusted": true}
+		if h.oldHost {
+			callErr = map[string]any{"code": "unknown_method", "message": "unknown host method: isProjectTrusted"}
+		} else {
+			result = map[string]any{"trusted": h.trusted}
+		}
 	case "getActiveTools":
 		result = map[string]any{"tools": []string{}}
 	case "getAllTools":
@@ -246,31 +242,25 @@ func (h *testTrustHost) publishedState() PublishedState {
 func TestProjectTrustGatesProjectConfig(t *testing.T) {
 	cases := []struct {
 		name        string
-		trustState  string
+		trusted     bool
 		oldHost     bool
 		wantPreset  PresetName
 		wantWarning int
 	}{
 		{
 			name:        "trusted loads project pi-atelier.json",
-			trustState:  string(sdk.ProjectTrustStateTrusted),
+			trusted:     true,
 			wantPreset:  PresetMinimal,
 			wantWarning: 65,
 		},
 		{
-			name:        "refused ignores project pi-atelier.json",
-			trustState:  string(sdk.ProjectTrustStateRefused),
+			name:        "untrusted ignores project pi-atelier.json",
+			trusted:     false,
 			wantPreset:  PresetEditorial,
 			wantWarning: DefaultConfig().ContextWarning,
 		},
 		{
-			name:        "undecided ignores project pi-atelier.json",
-			trustState:  string(sdk.ProjectTrustStateUndecided),
-			wantPreset:  PresetEditorial,
-			wantWarning: DefaultConfig().ContextWarning,
-		},
-		{
-			name:        "old host without projectTrustState ignores project pi-atelier.json",
+			name:        "old host without isProjectTrusted ignores project pi-atelier.json",
 			oldHost:     true,
 			wantPreset:  PresetEditorial,
 			wantWarning: DefaultConfig().ContextWarning,
@@ -299,7 +289,7 @@ func TestProjectTrustGatesProjectConfig(t *testing.T) {
 			t.Setenv("PIG_CODING_AGENT_DIR", agentDir)
 			t.Setenv("PI_CODING_AGENT_DIR", agentDir)
 
-			h := startTestTrustHost(t, repoDir, tc.trustState, tc.oldHost)
+			h := startTestTrustHost(t, repoDir, tc.trusted, tc.oldHost)
 			defer h.close()
 
 			h.sendEvent(sdk.EventSessionStart, map[string]any{})

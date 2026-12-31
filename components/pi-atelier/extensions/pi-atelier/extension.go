@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 const (
@@ -170,6 +170,7 @@ type Runtime struct {
 	lastStreamPublish  time.Time
 	pulseInFlight      bool
 	pulsePending       bool
+	workspaceRoot      string
 	enabled            bool
 	projectTrusted     bool
 	sidebarVisible     bool
@@ -336,7 +337,7 @@ func (r *Runtime) Register(ext *sdk.Extension) {
 	ext.OnEvent(sdk.EventMessageUpdate, func(ctx sdk.Context, data map[string]any) (any, error) {
 		shouldPublish := false
 		r.mu.Lock()
-		if r.enabled {
+		if r.enabled && r.runActivity.ShouldSampleResponseEstimate() {
 			if est := estimateMessageTokens(data["message"]); est > 0 {
 				firstToken := r.lastStreamPublish.IsZero()
 				r.runActivity.UpdateResponseEstimate(est)
@@ -386,7 +387,9 @@ func (r *Runtime) Register(ext *sdk.Extension) {
 			r.workingLabel = "Working..."
 		}
 		r.mu.Unlock()
-		r.refreshWorkspacePulse(ctx)
+		if !isReadOnlyPulseTool(name) {
+			r.refreshWorkspacePulse(ctx)
+		}
 		r.publish(ctx)
 		return nil, nil
 	})
@@ -516,6 +519,9 @@ func (r *Runtime) onSessionStart(ctx sdk.Context) {
 	}
 
 	r.mu.Lock()
+	if r.cwd != cwd {
+		r.workspaceRoot = ""
+	}
 	r.cwd = cwd
 	r.userConfigPath = userPath
 	r.projectTrusted = projectTrusted
@@ -834,6 +840,7 @@ func (r *Runtime) refreshWorkspacePulse(ctx sdk.Context) {
 		for {
 			r.mu.Lock()
 			cwd := r.cwd
+			knownRoot := r.workspaceRoot
 			runner := r.gitRunner
 			enabled := r.enabled
 			trusted := r.projectTrusted
@@ -847,10 +854,15 @@ func (r *Runtime) refreshWorkspacePulse(ctx sdk.Context) {
 				return
 			}
 
-			pulse := InspectWorkspacePulse(context.Background(), cwd, runner)
+			inspection := InspectWorkspacePulseWithRoot(context.Background(), cwd, knownRoot, runner)
 
 			r.mu.Lock()
-			r.workspacePulse = pulse
+			r.workspacePulse = inspection.Pulse
+			if inspection.Root != "" {
+				r.workspaceRoot = inspection.Root
+			} else if inspection.Pulse.Status == PulseNotRepo {
+				r.workspaceRoot = ""
+			}
 			again := r.pulsePending && r.enabled && r.projectTrusted && r.cwd != ""
 			if !again {
 				r.pulseInFlight = false
@@ -1223,8 +1235,21 @@ func (r *Runtime) handleSidebarCommand(ctx sdk.Context, args []string) error {
 		}
 		r.publish(ctx)
 		ctx.Notify("Sidebar style: "+args[1], "info")
+	case "meters":
+		if len(args) != 2 || (args[1] != "classic" && args[1] != "gradient") {
+			ctx.Notify("Usage: /atelier sidebar meters <classic|gradient>", "warning")
+			return nil
+		}
+		r.mu.Lock()
+		r.config.SidebarMeters = SidebarMeters(args[1])
+		r.mu.Unlock()
+		if err := r.SaveUserConfigPatch(map[string]any{"sidebarMeters": args[1]}); err != nil {
+			ctx.Notify(fmt.Sprintf("Could not save setting: %v", err), "warning")
+		}
+		r.publish(ctx)
+		ctx.Notify("Sidebar meters: "+args[1], "info")
 	default:
-		ctx.Notify("Usage: /atelier sidebar [toggle|auto|manual|on|off|tools|width|anchor|style]", "warning")
+		ctx.Notify("Usage: /atelier sidebar [toggle|auto|manual|on|off|tools|width|anchor|style|meters]", "warning")
 	}
 	return nil
 }

@@ -16,8 +16,8 @@ package frontend
 import (
 	"bytes"
 	"fmt"
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
 	ternfe "github.com/MichaelKinsy/pigpen/piglets/pig-tern/frontend"
+	fe "github.com/Pi-in-Go/PiG/extensions/sdk/frontend"
 	"io"
 	"os"
 	"strconv"

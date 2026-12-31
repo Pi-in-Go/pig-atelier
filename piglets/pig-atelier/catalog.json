@@ -1,0 +1,10 @@
+{
+  "featured": false,
+  "updatedAt": "2026-12-31",
+  "languages": ["go"],
+  "notes": [
+    "An unofficial Go homage to michaelmjhhhh/pi-atelier v0.23.0 on PiG 1.0.0. Not affiliated with or endorsed by the upstream author. Extension and D91 frontend are synced to commit 36367c82149e92093e7d2b987f65893e89bc19f2 (v0.23.0), including the #152 performance and accounting changes; PARITY.md lists every ported and designed-out surface.",
+    "Fuses components/pi-atelier and the native D91 frontend (piglets/pig-atelier/frontend) into a single binary with responsive status rail (editorial, minimal, classic presets), live activity sidebar, git workspace pulse, session recap, completion notifications, and /atelier or F6 Control Center overlays.",
+    "Loads user and trusted-project pi-atelier.json configurations strictly read-only on startup while preserving user-only UI keys (sidebarWidth, sidebarStyle, sidebarMeters, sidebarAnchor, reserveSidebarToolRows, completionNotifications, showSidebarOnStartup)."
+  ]
+}

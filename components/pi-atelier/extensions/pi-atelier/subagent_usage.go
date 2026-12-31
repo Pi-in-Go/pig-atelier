@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 // SubagentMetadataEntry is the custom session entry type used to persist
@@ -429,12 +431,57 @@ func readArtifactJSON(ctx context.Context, path string) (map[string]any, error) 
 	return obj, nil
 }
 
+const subagentIOConcurrency = 16
+
+func mapConcurrent[T any, R any](items []T, limit int, worker func(T) R) []R {
+	results := make([]R, len(items))
+	if len(items) == 0 {
+		return results
+	}
+	if limit < 1 {
+		limit = 1
+	}
+	workers := limit
+	if workers > len(items) {
+		workers = len(items)
+	}
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for {
+				index := int(next.Add(1) - 1)
+				if index >= len(items) {
+					return
+				}
+				results[index] = worker(items[index])
+			}
+		}()
+	}
+	wg.Wait()
+	return results
+}
+
 type statusExpansion struct {
 	runIDs         map[string]struct{}
 	paths          []string
 	workflowRoots  map[string]struct{}
 	pendingRuns    map[string]struct{}
 	historySources []SubagentCostSource
+}
+
+type projectedStatus struct {
+	asyncDir      string
+	runID         string
+	deferred      bool
+	childRunIDs   []string
+	childPaths    []string
+	pendingRuns   []string
+	isWorkflow    bool
+	historySource *SubagentCostSource
+	receiptRunIDs []string
 }
 
 func expandAsyncStatuses(ctx context.Context, refs MetadataReferences, session SubagentSessionIdentity) (*statusExpansion, bool) {
@@ -448,50 +495,54 @@ func expandAsyncStatuses(ctx context.Context, refs MetadataReferences, session S
 		exp.runIDs[id] = struct{}{}
 	}
 
-	queue := make([]string, 0, len(refs.AsyncDirs))
-	queued := make(map[string]struct{}, len(refs.AsyncDirs))
+	seenDirs := make(map[string]struct{}, len(refs.AsyncDirs))
+	frontier := make([]string, 0, len(refs.AsyncDirs))
 	for i, dir := range refs.AsyncDirs {
 		if i >= subagentMaxFiles {
 			break
 		}
-		if _, exists := queued[dir]; !exists {
-			queued[dir] = struct{}{}
-			queue = append(queue, dir)
+		if _, exists := seenDirs[dir]; !exists {
+			seenDirs[dir] = struct{}{}
+			frontier = append(frontier, dir)
 		}
 	}
-
-	enqueue := func(asyncDir, rootID, id string) {
-		if id == rootID || len(queued) >= subagentMaxFiles {
+	deferredByRunID := make(map[string][]string)
+	enqueue := func(asyncDir, rootID, id string, nextWave *[]string) {
+		if id == rootID || len(seenDirs) >= subagentMaxFiles {
 			return
 		}
 		next := filepath.Join(filepath.Dir(asyncDir), id)
-		if _, exists := queued[next]; !exists {
-			queued[next] = struct{}{}
-			queue = append(queue, next)
+		if _, exists := seenDirs[next]; exists {
+			return
 		}
+		seenDirs[next] = struct{}{}
+		*nextWave = append(*nextWave, next)
 	}
 
 	hasSessionFilter := session.SessionFile != "" || session.SessionID != ""
 
-	for i := 0; i < len(queue); i++ {
+	project := func(asyncDir string) *projectedStatus {
 		if ctx != nil && ctx.Err() != nil {
-			return nil, false
+			return nil
 		}
-		asyncDir := queue[i]
 		status, err := readArtifactJSON(ctx, filepath.Join(asyncDir, "status.json"))
 		if err != nil || status == nil {
 			// The reference stays unresolved and is counted as unavailable later.
-			continue
+			return nil
+		}
+		if ctx != nil && ctx.Err() != nil {
+			return nil
 		}
 		runID, ok := status["runId"].(string)
 		if !ok {
-			continue
-		}
-		if _, referenced := exp.runIDs[runID]; !referenced {
-			continue
+			return nil
 		}
 		if hasSessionFilter && !matchesSubagentSession(status["sessionId"], session) {
-			continue
+			return nil
+		}
+		if _, referenced := exp.runIDs[runID]; !referenced {
+			// A parent workflow in the same batch may still introduce this run ID; defer and retry.
+			return &projectedStatus{asyncDir: asyncDir, runID: runID, deferred: true}
 		}
 
 		rawSteps := extractStringList(status["steps"])
@@ -502,14 +553,10 @@ func expandAsyncStatuses(ctx context.Context, refs MetadataReferences, session S
 			"results":          rawSteps,
 			"workflowChildren": status["workflowChildren"],
 		})
-		for _, id := range childRefs.RunIDs {
-			exp.runIDs[id] = struct{}{}
-		}
-		exp.paths = append(exp.paths, childRefs.Paths...)
-
+		var pendingRuns []string
 		if state, ok := status["state"].(string); ok {
 			if _, terminal := subagentTerminalStatesSet[state]; !terminal {
-				exp.pendingRuns[runID] = struct{}{}
+				pendingRuns = append(pendingRuns, runID)
 				for _, rawStep := range rawSteps {
 					step, ok := asObject(rawStep)
 					if !ok {
@@ -521,12 +568,19 @@ func expandAsyncStatuses(ctx context.Context, refs MetadataReferences, session S
 					}
 					stepStatus, _ := step["status"].(string)
 					if _, terminalStep := subagentTerminalStatesSet[stepStatus]; !terminalStep {
-						exp.pendingRuns[stepRunID] = struct{}{}
+						pendingRuns = append(pendingRuns, stepRunID)
 					}
 				}
 			}
 		}
 
+		item := &projectedStatus{
+			asyncDir:    asyncDir,
+			runID:       runID,
+			childRunIDs: childRefs.RunIDs,
+			childPaths:  childRefs.Paths,
+			pendingRuns: pendingRuns,
+		}
 		if status["mode"] != "workflow" {
 			startedAt, hasStarted := asNonNegativeInt64(status["startedAt"])
 			steps := make([]SubagentCostStep, 0, len(rawSteps))
@@ -540,38 +594,42 @@ func expandAsyncStatuses(ctx context.Context, refs MetadataReferences, session S
 					HasStartedAt: stepHasStart,
 				})
 			}
-			exp.historySources = append(exp.historySources, SubagentCostSource{
+			item.historySource = &SubagentCostSource{
 				RunID:        runID,
 				Directory:    asyncDir,
 				StartedAt:    startedAt,
 				HasStartedAt: hasStarted,
 				Steps:        steps,
-			})
-			continue
+			}
+			return item
 		}
 
 		// A workflow root coordinates children and has no LLM metadata of its own.
-		exp.workflowRoots[runID] = struct{}{}
-		for _, childID := range childRefs.RunIDs {
-			enqueue(asyncDir, runID, childID)
+		item.isWorkflow = true
+		if ctx != nil && ctx.Err() != nil {
+			return nil
 		}
-
 		// Receipts retain earlier continuation run IDs after status advances to the latest one.
 		receipt, err := readArtifactJSON(ctx, filepath.Join(asyncDir, "workflow-receipt.json"))
 		if err != nil || receipt == nil || receipt["workflowRunId"] != runID {
-			continue
+			return item
 		}
 		entriesMap, ok := asObject(receipt["entries"])
 		if !ok {
-			continue
+			return item
 		}
+		keys := make([]string, 0, len(entriesMap))
+		for key := range entriesMap {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
 		count := 0
-		for _, rawEntry := range entriesMap {
+		for _, key := range keys {
 			if count >= subagentMaxFiles {
 				break
 			}
 			count++
-			entry, ok := asObject(rawEntry)
+			entry, ok := asObject(entriesMap[key])
 			if !ok {
 				continue
 			}
@@ -584,11 +642,78 @@ func expandAsyncStatuses(ctx context.Context, refs MetadataReferences, session S
 			}
 			for _, rawID := range ids {
 				if id, valid := isValidRunID(rawID); valid {
-					exp.runIDs[id] = struct{}{}
-					enqueue(asyncDir, runID, id)
+					item.receiptRunIDs = append(item.receiptRunIDs, id)
 				}
 			}
 		}
+		return item
+	}
+
+	for len(frontier) > 0 {
+		if ctx != nil && ctx.Err() != nil {
+			return nil, false
+		}
+		nextWave := make([]string, 0)
+		for offset := 0; offset < len(frontier); offset += subagentIOConcurrency {
+			if ctx != nil && ctx.Err() != nil {
+				return nil, false
+			}
+			end := offset + subagentIOConcurrency
+			if end > len(frontier) {
+				end = len(frontier)
+			}
+			batch := frontier[offset:end]
+			projected := mapConcurrent(batch, subagentIOConcurrency, project)
+			if ctx != nil && ctx.Err() != nil {
+				return nil, false
+			}
+			for _, item := range projected {
+				if item == nil {
+					continue
+				}
+				if item.deferred {
+					deferredByRunID[item.runID] = append(deferredByRunID[item.runID], item.asyncDir)
+					continue
+				}
+				for _, id := range item.childRunIDs {
+					exp.runIDs[id] = struct{}{}
+				}
+				exp.paths = append(exp.paths, item.childPaths...)
+				for _, id := range item.pendingRuns {
+					exp.pendingRuns[id] = struct{}{}
+				}
+				if !item.isWorkflow {
+					if item.historySource != nil {
+						exp.historySources = append(exp.historySources, *item.historySource)
+					}
+					continue
+				}
+				// A workflow root coordinates children and has no LLM metadata of its own.
+				exp.workflowRoots[item.runID] = struct{}{}
+				for _, childID := range item.childRunIDs {
+					enqueue(item.asyncDir, item.runID, childID, &nextWave)
+				}
+				for _, id := range item.receiptRunIDs {
+					exp.runIDs[id] = struct{}{}
+					enqueue(item.asyncDir, item.runID, id, &nextWave)
+				}
+			}
+			if len(deferredByRunID) > 0 {
+				deferredIDs := make([]string, 0, len(deferredByRunID))
+				for id := range deferredByRunID {
+					deferredIDs = append(deferredIDs, id)
+				}
+				sort.Strings(deferredIDs)
+				for _, id := range deferredIDs {
+					if _, known := exp.runIDs[id]; !known {
+						continue
+					}
+					nextWave = append(nextWave, deferredByRunID[id]...)
+					delete(deferredByRunID, id)
+				}
+			}
+		}
+		frontier = nextWave
 	}
 
 	return exp, true
@@ -771,47 +896,101 @@ func RefreshSubagentUsage(ctx context.Context, opts SubagentUsageOptions) Subage
 		run       SubagentUsageRun
 		timestamp float64
 	}
-	foundRuns := make(map[string]struct{})
-	runsByID := make(map[string]stampedRun)
-	seenPaths := make(map[string]struct{})
-
-	for _, candidate := range candidates {
+	type resolvedCandidate struct {
+		path    string
+		failed  bool
+		skipped bool
+	}
+	resolvedCandidates := mapConcurrent(candidates, subagentIOConcurrency, func(candidate string) resolvedCandidate {
 		if ctx != nil && ctx.Err() != nil {
-			return snapshot
+			return resolvedCandidate{skipped: true}
 		}
 		resolved, err := filepath.EvalSymlinks(candidate)
 		if err != nil {
-			snapshot.Unavailable++
-			continue
-		}
-		if _, seen := seenPaths[resolved]; seen {
-			continue
+			return resolvedCandidate{failed: true}
 		}
 		if !isReferencedMetadataName(filepath.Base(resolved), exp.runIDs) {
+			return resolvedCandidate{skipped: true}
+		}
+		return resolvedCandidate{path: resolved}
+	})
+	if ctx != nil && ctx.Err() != nil {
+		return snapshot
+	}
+	foundRuns := make(map[string]struct{})
+	runsByID := make(map[string]stampedRun)
+	seenPaths := make(map[string]struct{})
+	uniquePaths := make([]string, 0, len(resolvedCandidates))
+	for _, item := range resolvedCandidates {
+		if item.failed {
+			snapshot.Unavailable++
 			continue
 		}
-		seenPaths[resolved] = struct{}{}
-
-		data, err := readArtifactJSON(ctx, resolved)
+		if item.skipped || item.path == "" {
+			continue
+		}
+		if _, seen := seenPaths[item.path]; seen {
+			continue
+		}
+		seenPaths[item.path] = struct{}{}
+		uniquePaths = append(uniquePaths, item.path)
+	}
+	type projectedMeta struct {
+		run       SubagentUsageRun
+		outcome   parseMetaOutcome
+		timestamp float64
+		failed    bool
+		aborted   bool
+	}
+	var historyWG sync.WaitGroup
+	var historySeries []SubagentCostSeries
+	var historyUnavailable int
+	historyWG.Add(1)
+	go func() {
+		defer historyWG.Done()
+		historySeries, historyUnavailable = ReadSubagentCostHistory(ctx, exp.historySources)
+	}()
+	projectedMetaResults := mapConcurrent(uniquePaths, subagentIOConcurrency, func(path string) projectedMeta {
+		if ctx != nil && ctx.Err() != nil {
+			return projectedMeta{aborted: true}
+		}
+		data, err := readArtifactJSON(ctx, path)
 		if err != nil {
-			snapshot.Unavailable++
-			continue
-		}
-		run, outcome := parseMetadataRun(resolved, data, exp.runIDs)
-		switch outcome {
-		case parseMetaSkip:
-			continue
-		case parseMetaInvalid:
-			snapshot.Unavailable++
-			continue
-		case parseMetaOK:
-			ts, _ := asNonNegativeFloat(data["timestamp"])
-			existing, exists := runsByID[run.ID]
-			if !exists || ts > existing.timestamp {
-				runsByID[run.ID] = stampedRun{run: run, timestamp: ts}
+			if ctx != nil && ctx.Err() != nil {
+				return projectedMeta{aborted: true}
 			}
-			foundRuns[run.RunID] = struct{}{}
+			return projectedMeta{failed: true}
 		}
+		if ctx != nil && ctx.Err() != nil {
+			return projectedMeta{aborted: true}
+		}
+		run, outcome := parseMetadataRun(path, data, exp.runIDs)
+		if outcome != parseMetaOK {
+			return projectedMeta{outcome: outcome}
+		}
+		ts, _ := asNonNegativeFloat(data["timestamp"])
+		return projectedMeta{run: run, outcome: outcome, timestamp: ts}
+	})
+	historyWG.Wait()
+	if ctx != nil && ctx.Err() != nil {
+		return snapshot
+	}
+	for _, entry := range projectedMetaResults {
+		if entry.aborted {
+			continue
+		}
+		if entry.failed || entry.outcome == parseMetaInvalid {
+			snapshot.Unavailable++
+			continue
+		}
+		if entry.outcome != parseMetaOK {
+			continue
+		}
+		existing, exists := runsByID[entry.run.ID]
+		if !exists || entry.timestamp > existing.timestamp {
+			runsByID[entry.run.ID] = stampedRun{run: entry.run, timestamp: entry.timestamp}
+		}
+		foundRuns[entry.run.RunID] = struct{}{}
 	}
 
 	runs := make([]SubagentUsageRun, 0, len(runsByID))
@@ -823,15 +1002,14 @@ func RefreshSubagentUsage(ctx context.Context, opts SubagentUsageOptions) Subage
 	})
 	snapshot.Runs = runs
 
-	historySeries, historyUnavailable := ReadSubagentCostHistory(ctx, exp.historySources)
+	runsByKey := make(map[string][]SubagentUsageRun, len(snapshot.Runs))
+	for _, run := range snapshot.Runs {
+		key := run.RunID + "\x00" + run.Agent
+		runsByKey[key] = append(runsByKey[key], run)
+	}
 	filteredHistory := make([]SubagentCostSeries, 0, len(historySeries))
 	for _, series := range historySeries {
-		var matches []SubagentUsageRun
-		for _, run := range snapshot.Runs {
-			if run.RunID == series.RunID && run.Agent == series.Agent {
-				matches = append(matches, run)
-			}
-		}
+		matches := runsByKey[series.RunID+"\x00"+series.Agent]
 		var saved *SubagentUsageRun
 		if len(matches) == 1 {
 			saved = &matches[0]
