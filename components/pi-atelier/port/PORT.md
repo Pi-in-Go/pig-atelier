@@ -1,8 +1,8 @@
 # Pi Atelier Go Port Map
 
 - **Upstream:** [michaelmjhhhh/pi-atelier](https://github.com/michaelmjhhhh/pi-atelier)
-- **Pinned commit:** `6ebcd0279c0344dbdd02046f486eec6b55c388d9` (v0.22.0+, MIT)
-- **Target runtime:** PiG v0.9.0 (`github.com/MichaelKinsy/PiG/extensions/sdk v0.9.0`) with fused extension realization and a native D91 Go frontend slot member.
+- **Pinned commit:** `36367c82149e92093e7d2b987f65893e89bc19f2` (v0.23.0+, MIT)
+- **Target runtime:** PiG 1.0.0 (`github.com/Pi-in-Go/PiG/extensions/sdk v0.9.6`) with fused extension realization and a native D91 Go frontend slot member.
 
 ## Module Mapping
 
@@ -10,9 +10,9 @@
 | --- | --- | --- | --- |
 | `extensions/index.ts` | `components/pi-atelier/extensions/pi-atelier/extension.go` | Ported | Lifecycle hooks (`session_start`, `session_tree`, `agent_start`, `turn_start`, `before_provider_request`, `message_update`, `message_end`, `tool_execution_start`, `tool_execution_end`, `tool_result`, `turn_end`, `agent_settled`, `session_shutdown`), `/atelier` command tree, control center & settings menus, and JSON state publishing. |
 | `src/config.ts`, `src/display.ts`, `src/types.ts` | `components/pi-atelier/extensions/pi-atelier/config.go` | Ported | Persistent `pi-atelier.json` via `sdk.AgentDir()`, user vs trusted project layering, user-only key enforcement, presets (`editorial` with `performance` enabled by default per commit `6ebcd0279c`, `minimal`, `classic`), `hiddenFooterFields`, sidebar width/style/anchor/reserved rows, and atomic saves. |
-| `src/text.ts`, `src/metrics.ts`, `src/display-path.ts` | `components/pi-atelier/extensions/pi-atelier/text.go` | Ported | Inline ANSI/control sanitization, rune truncation, compact token/duration/TTFT/TPS/cost formatters. |
-| `src/run-activity.ts`, `src/activity.ts` | `components/pi-atelier/extensions/pi-atelier/run_activity.go` | Ported | Run phase tracking, live/recent tool summaries, TTFT and TPS calculation, and 3-second completion glow window. |
-| `src/workspace-pulse.ts` | `components/pi-atelier/extensions/pi-atelier/workspace_pulse.go` | Ported | Read-only `git rev-parse` / `git status --porcelain=v1` / `git diff --numstat HEAD` inspection, conflict detection, and sorted per-file diff stats. |
+| `src/text.ts`, `src/metrics.ts`, `src/display-path.ts` | `components/pi-atelier/extensions/pi-atelier/text.go` | Ported | Inline ANSI/control sanitization with a plain-ASCII fast path, rune truncation, compact token/duration/TTFT/TPS/cost formatters. |
+| `src/run-activity.ts`, `src/activity.ts` | `components/pi-atelier/extensions/pi-atelier/run_activity.go` | Ported | Run phase tracking, live/recent tool summaries, 200ms streamed token-estimate sampling after the 500ms TPS window, monotonic revision, TTFT/TPS calculation, and 3-second completion glow window. |
+| `src/workspace-pulse.ts` | `components/pi-atelier/extensions/pi-atelier/workspace_pulse.go` | Ported | Read-only `git status --porcelain=v2 --branch` / `git diff --numstat` inspection with knownRoot reuse, `# branch.oid` diff baselines, `--no-optional-locks`, conflict detection, and sorted per-file diff stats. |
 | `src/todos.ts` | `components/pi-atelier/extensions/pi-atelier/todos.go` | Ported | Classic `todo` (`todos`) and task-list (`tasks`) detail normalization plus branch reconstruction. |
 | `src/session-recap.ts` | `components/pi-atelier/extensions/pi-atelier/session_recap.go` | Ported | `pi-atelier:goal` and `pi-atelier:recap` custom session entry persistence, `/atelier goal` handling, active-TODO status precedence, and assistant reply fallback extraction. |
 | `src/completion-notifier.ts` | `components/pi-atelier/extensions/pi-atelier/completion_notifier.go` | Ported | Deduplicated macOS (`osascript`) and Windows (`powershell.exe` toast) notifications on turn settlement and input requests. |

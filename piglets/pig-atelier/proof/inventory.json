@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "upstream": {
     "name": "pi-atelier",
-    "version": "0.22.0",
+    "version": "0.23.0",
     "repoUrl": "https://github.com/michaelmjhhhh/pi-atelier",
-    "commit": "6ebcd0279c0344dbdd02046f486eec6b55c388d9",
-    "extractedAt": "2026-12-02",
+    "commit": "36367c82149e92093e7d2b987f65893e89bc19f2",
+    "extractedAt": "2026-12-31",
     "extractor": "pi-atelier-source-ast"
   },
   "items": [

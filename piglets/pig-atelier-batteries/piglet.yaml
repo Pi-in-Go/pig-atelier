@@ -1,5 +1,5 @@
 name: pig-atelier-batteries
-description: "Batteries-included derivative of pig-atelier on PiG v0.9.0: inherits pig-atelier's D91 frontend, status rail, and activity sidebar via extends:, and fuses rpiv-todo, rpiv-ask-user-question, and pi-subagents into one single binary so Todos, Alerts/input-requested notifications, and Subagents panels work out of the box."
+description: "Batteries-included derivative of pig-atelier v0.23.0 on PiG 1.0.0: inherits pig-atelier's D91 frontend, status rail, and activity sidebar via extends:, and fuses rpiv-todo, rpiv-ask-user-question, and pi-subagents into one single binary so Todos, Alerts/input-requested notifications, and Subagents panels work out of the box."
 extends:
   source: local:../pig-atelier/piglet.yaml
   version: "^0.1.0"

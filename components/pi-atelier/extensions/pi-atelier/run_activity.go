@@ -1,6 +1,7 @@
 package piatelier
 
 import (
+	"math"
 	"path/filepath"
 	"strings"
 	"time"
@@ -12,6 +13,9 @@ const (
 	CompletionGlowWindow = 3 * time.Second
 	MaxSummaryRunes      = 26
 )
+
+// StreamEstimateInterval bounds how often a streamed token estimate pays for a TPS sample.
+const StreamEstimateInterval = 200 * time.Millisecond
 
 type ToolStatus string
 
@@ -68,10 +72,11 @@ func (s RunActivitySnapshot) IsCompletionGlowing(now time.Time) bool {
 }
 
 type inFlightResponse struct {
-	requestedAt  time.Time
-	firstTokenAt time.Time
-	firstTokens  int
-	latestTokens int
+	requestedAt   time.Time
+	firstTokenAt  time.Time
+	firstTokens   int
+	latestTokens  int
+	lastSampledAt time.Time
 }
 
 // RunActivityTracker tracks live agent turn timing, tool executions, TTFT, and TPS.
@@ -90,6 +95,7 @@ type RunActivityTracker struct {
 	recentTools    []ToolActivity
 	completedCount int
 	failedCount    int
+	revision       uint64
 }
 
 func NewRunActivityTracker(cwd string, nowFn func() time.Time) *RunActivityTracker {
@@ -115,6 +121,7 @@ func (t *RunActivityTracker) StartRun() {
 	t.completedCount = 0
 	t.failedCount = 0
 	t.response = nil
+	t.revision++
 }
 
 func (t *RunActivityTracker) StartTurn(turnIndex int) {
@@ -125,14 +132,39 @@ func (t *RunActivityTracker) StartTurn(turnIndex int) {
 		}
 	}
 	t.turnNumber = turnIndex + 1
+	t.revision++
 }
 
 func (t *RunActivityTracker) StartResponse() {
 	t.response = &inFlightResponse{requestedAt: t.now()}
+	t.revision++
 }
 
 func (t *RunActivityTracker) ResetResponse() {
+	if t.response == nil {
+		return
+	}
 	t.response = nil
+	t.revision++
+}
+
+// ShouldSampleResponseEstimate reports whether a streamed message_update chunk should pay
+// for token estimation right now.
+func (t *RunActivityTracker) ShouldSampleResponseEstimate() bool {
+	if t.response == nil {
+		return false
+	}
+	if t.response.firstTokenAt.IsZero() {
+		return true
+	}
+	now := t.now()
+	if now.Sub(t.response.firstTokenAt) < MinGenerationWindow {
+		return false
+	}
+	if !t.response.lastSampledAt.IsZero() && now.Sub(t.response.lastSampledAt) < StreamEstimateInterval {
+		return false
+	}
+	return true
 }
 
 func (t *RunActivityTracker) UpdateResponseEstimate(estimatedTokens int) {
@@ -140,10 +172,11 @@ func (t *RunActivityTracker) UpdateResponseEstimate(estimatedTokens int) {
 		return
 	}
 	now := t.now()
+	t.response.latestTokens = estimatedTokens
+	t.response.lastSampledAt = now
 	if t.response.firstTokenAt.IsZero() {
 		t.response.firstTokenAt = now
 		t.response.firstTokens = estimatedTokens
-		t.response.latestTokens = estimatedTokens
 		ttft := float64(now.Sub(t.response.requestedAt).Milliseconds())
 		if ttft < 0 {
 			ttft = 0
@@ -152,24 +185,31 @@ func (t *RunActivityTracker) UpdateResponseEstimate(estimatedTokens int) {
 			TTFTMs:    ttft,
 			Estimated: true,
 		}
+		t.revision++
 		return
 	}
-	t.response.latestTokens = estimatedTokens
 	genWindow := now.Sub(t.response.firstTokenAt)
 	deltaTokens := estimatedTokens - t.response.firstTokens
+	if genWindow < MinGenerationWindow || deltaTokens <= 0 {
+		return
+	}
 	ttft := float64(t.response.firstTokenAt.Sub(t.response.requestedAt).Milliseconds())
 	if ttft < 0 {
 		ttft = 0
 	}
-	perf := &ResponsePerformance{
-		TTFTMs:    ttft,
-		Estimated: true,
+	nextTPS := float64(deltaTokens) / genWindow.Seconds()
+	prev := t.performance
+	if prev != nil && prev.Estimated && math.Round(prev.TokensPerSecond*10) == math.Round(nextTPS*10) {
+		t.revision++
+		return
 	}
-	if genWindow >= MinGenerationWindow && deltaTokens > 0 {
-		perf.TokensPerSecond = float64(deltaTokens) / genWindow.Seconds()
-		perf.HasTPS = true
+	t.performance = &ResponsePerformance{
+		TTFTMs:          ttft,
+		TokensPerSecond: nextTPS,
+		HasTPS:          true,
+		Estimated:       true,
 	}
-	t.performance = perf
+	t.revision++
 }
 
 func (t *RunActivityTracker) FinishResponse(outputTokens int) {
@@ -194,6 +234,7 @@ func (t *RunActivityTracker) FinishResponse(outputTokens int) {
 	}
 	t.performance = perf
 	t.response = nil
+	t.revision++
 }
 
 func (t *RunActivityTracker) StartTool(id, name string, args map[string]any) {
@@ -212,6 +253,7 @@ func (t *RunActivityTracker) StartTool(id, name string, args map[string]any) {
 		Status:    ToolStatusRunning,
 		StartedAt: t.now().UnixMilli(),
 	}
+	t.revision++
 }
 
 func (t *RunActivityTracker) FinishTool(id, name string, isError bool) {
@@ -246,6 +288,7 @@ func (t *RunActivityTracker) FinishTool(id, name string, isError bool) {
 	if len(t.recentTools) > MaxRecentTools {
 		t.recentTools = t.recentTools[:MaxRecentTools]
 	}
+	t.revision++
 }
 
 func (t *RunActivityTracker) Settle() {
@@ -258,6 +301,7 @@ func (t *RunActivityTracker) Settle() {
 	t.activeOrder = nil
 	t.activeTools = make(map[string]ToolActivity)
 	t.response = nil
+	t.revision++
 }
 
 func (t *RunActivityTracker) Reset() {
@@ -273,10 +317,25 @@ func (t *RunActivityTracker) Reset() {
 	t.recentTools = nil
 	t.completedCount = 0
 	t.failedCount = 0
+	t.revision++
 }
 
 func (t *RunActivityTracker) IsRunning() bool {
 	return t.phase == PhaseRunning
+}
+
+// Revision is a monotonic version incremented whenever tracker state changes.
+func (t *RunActivityTracker) Revision() uint64 {
+	return t.revision
+}
+
+// Performance returns the latest response performance reading without cloning tool lists.
+func (t *RunActivityTracker) Performance() *ResponsePerformance {
+	if t.performance == nil {
+		return nil
+	}
+	cp := *t.performance
+	return &cp
 }
 
 func (t *RunActivityTracker) Snapshot() RunActivitySnapshot {
@@ -289,11 +348,7 @@ func (t *RunActivityTracker) Snapshot() RunActivitySnapshot {
 	recent := make([]ToolActivity, len(t.recentTools))
 	copy(recent, t.recentTools)
 
-	var perf *ResponsePerformance
-	if t.performance != nil {
-		cp := *t.performance
-		perf = &cp
-	}
+	perf := t.Performance()
 	var startedMs, settledMs int64
 	if !t.startedAt.IsZero() {
 		startedMs = t.startedAt.UnixMilli()

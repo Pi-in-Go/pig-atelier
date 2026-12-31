@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
+	fe "github.com/Pi-in-Go/PiG/extensions/sdk/frontend"
 )
 
 func openTestSession(t *testing.T, cols, rows int, onSend func(string)) (*session, *bytes.Buffer) {
@@ -55,6 +55,28 @@ func TestSanitizeTerminalTextStripsEscapesAndControls(t *testing.T) {
 	}
 	if !strings.Contains(got, "okred") || !strings.Contains(got, "end") {
 		t.Fatalf("expected printable text preserved, got %q", got)
+	}
+}
+
+func TestSanitizePlainASCIIFastPathAndCachedPalettePrefixes(t *testing.T) {
+	plain := "plain ascii text 123 # []"
+	if got := SanitizeTerminalText(plain); got != plain {
+		t.Fatalf("SanitizeTerminalText(%q) = %q, want unchanged", plain, got)
+	}
+	if got := SanitizeHostSGR(plain); got != plain {
+		t.Fatalf("SanitizeHostSGR(%q) = %q, want unchanged", plain, got)
+	}
+	if got := paint(roleAccent, "x"); got != "\x1b[38;2;177;140;255mx\x1b[39m" {
+		t.Fatalf("paint(roleAccent) = %q", got)
+	}
+	if got := paintBold(rolePrimary, "y"); got != "\x1b[1;38;2;212;212;212my\x1b[22;39m" {
+		t.Fatalf("paintBold(rolePrimary) = %q", got)
+	}
+	if got := paintTint(roleAccent, "z", 0.4); got != "\x1b[38;2;126;114;163mz\x1b[39m" {
+		t.Fatalf("paintTint(roleAccent, 0.4) = %q", got)
+	}
+	if got := paintTint(roleAccent, "z", 0); got != "\x1b[38;2;92;96;102mz\x1b[39m" {
+		t.Fatalf("paintTint(roleAccent, 0) = %q", got)
 	}
 }
 

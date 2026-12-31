@@ -392,3 +392,197 @@ func TestSidebarMetersConfigUserOnlyAndWorkspaceToggle(t *testing.T) {
 		t.Fatalf("persisted SidebarMeters = %q (warns=%v), want gradient", persisted.SidebarMeters, warns)
 	}
 }
+
+func TestInspectWorkspacePulseKnownRootBranchOIDAndFallback(t *testing.T) {
+	repo := t.TempDir()
+	sub := filepath.Join(repo, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	type gitCall struct {
+		cwd  string
+		args []string
+	}
+	var calls []gitCall
+	run := func(_ context.Context, cwd string, args ...string) (string, error) {
+		calls = append(calls, gitCall{cwd: cwd, args: append([]string(nil), args...)})
+		trimmed := args
+		if len(trimmed) > 0 && trimmed[0] == "--no-optional-locks" {
+			trimmed = trimmed[1:]
+		}
+		switch {
+		case len(trimmed) >= 2 && trimmed[0] == "status":
+			return "# branch.oid 0123456789abcdef\x00# branch.head feat/test\x00" +
+				"1 M. N... 100644 100644 100644 1111111 2222222 src.go\x00? new.txt\x00", nil
+		case len(trimmed) >= 2 && trimmed[0] == "diff":
+			return "3\t1\tsrc.go\x00", nil
+		default:
+			return "", errors.New("unexpected git invocation: " + strings.Join(args, " "))
+		}
+	}
+	inspection := InspectWorkspacePulseWithRoot(context.Background(), sub, repo, run)
+	if inspection.Root != repo {
+		t.Fatalf("Root = %q, want %q", inspection.Root, repo)
+	}
+	pulse := inspection.Pulse
+	if pulse.Status != PulseChanged || pulse.Branch != "feat/test" {
+		t.Fatalf("unexpected pulse: %+v", pulse)
+	}
+	if pulse.TrackedFiles != 1 || pulse.UntrackedFiles != 1 || pulse.LinesAdded != 3 || pulse.LinesRemoved != 1 {
+		t.Fatalf("unexpected pulse counts: %+v", pulse)
+	}
+	if len(pulse.Files) != 2 || pulse.Files[0].Path != "src.go" || pulse.Files[0].Status != FileStatusModified || pulse.Files[1].Status != FileStatusNew {
+		t.Fatalf("unexpected changed files: %+v", pulse.Files)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("expected 2 git calls (status + diff), got %d: %+v", len(calls), calls)
+	}
+	if calls[0].cwd != repo || !strings.HasPrefix(strings.Join(calls[0].args, " "), "--no-optional-locks status --porcelain=v2") {
+		t.Fatalf("unexpected status call: %+v", calls[0])
+	}
+	if !strings.Contains(strings.Join(calls[1].args, " "), "diff --numstat -z --find-renames 0123456789abcdef --") {
+		t.Fatalf("diff did not reuse # branch.oid baseline: %+v", calls[1])
+	}
+
+	// A nested .git marker invalidates knownRoot and forces rediscovery.
+	if err := os.Mkdir(filepath.Join(sub, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var nestedCalls []gitCall
+	nestedRun := func(_ context.Context, cwd string, args ...string) (string, error) {
+		nestedCalls = append(nestedCalls, gitCall{cwd: cwd, args: append([]string(nil), args...)})
+		trimmed := args
+		if len(trimmed) > 0 && trimmed[0] == "--no-optional-locks" {
+			trimmed = trimmed[1:]
+		}
+		switch {
+		case len(trimmed) >= 2 && trimmed[0] == "rev-parse" && trimmed[1] == "--show-toplevel":
+			return sub + "\n", nil
+		case len(trimmed) >= 2 && trimmed[0] == "status":
+			return "# branch.oid fedcba9876543210\x00# branch.head nested\x00", nil
+		default:
+			return "", errors.New("unexpected git invocation: " + strings.Join(args, " "))
+		}
+	}
+	nestedInspection := InspectWorkspacePulseWithRoot(context.Background(), sub, repo, nestedRun)
+	if nestedInspection.Root != sub || nestedInspection.Pulse.Branch != "nested" {
+		t.Fatalf("nested inspection = %+v", nestedInspection)
+	}
+	if len(nestedCalls) != 2 || nestedCalls[0].args[0] != "rev-parse" {
+		t.Fatalf("expected rediscovery via rev-parse, got %+v", nestedCalls)
+	}
+
+	// An unborn repository diffs against Git's empty tree instead of rev-parse HEAD^{tree}.
+	unbornRepo := t.TempDir()
+	if err := os.Mkdir(filepath.Join(unbornRepo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var unbornDiff string
+	unbornRun := func(_ context.Context, _ string, args ...string) (string, error) {
+		trimmed := args
+		if len(trimmed) > 0 && trimmed[0] == "--no-optional-locks" {
+			trimmed = trimmed[1:]
+		}
+		switch {
+		case len(trimmed) >= 2 && trimmed[0] == "status":
+			return "# branch.oid (initial)\x00# branch.head main\x00" +
+				"1 A. N... 000000 100644 100644 0000000 1111111 added.txt\x00", nil
+		case len(trimmed) >= 2 && trimmed[0] == "diff":
+			unbornDiff = strings.Join(trimmed, " ")
+			return "5\t0\tadded.txt\x00", nil
+		default:
+			return "", errors.New("unexpected git invocation: " + strings.Join(args, " "))
+		}
+	}
+	unborn := InspectWorkspacePulseWithRoot(context.Background(), unbornRepo, unbornRepo, unbornRun)
+	if unborn.Pulse.LinesAdded != 5 || !strings.Contains(unbornDiff, emptyTreeHash) {
+		t.Fatalf("expected empty-tree baseline, got pulse=%+v diff=%q", unborn.Pulse, unbornDiff)
+	}
+}
+
+func TestIsReadOnlyPulseTool(t *testing.T) {
+	for _, name := range []string{"read", "grep", "find", "ls", "todo"} {
+		if !isReadOnlyPulseTool(name) {
+			t.Fatalf("%q should skip mid-turn pulse refresh", name)
+		}
+	}
+	for _, name := range []string{"bash", "edit", "write", "subagent", ""} {
+		if isReadOnlyPulseTool(name) {
+			t.Fatalf("%q must refresh the workspace pulse", name)
+		}
+	}
+}
+
+func TestRunActivityResponseEstimateSamplingAndRevision(t *testing.T) {
+	now := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	tracker := NewRunActivityTracker("/repo", func() time.Time { return now })
+	tracker.StartRun()
+	tracker.StartResponse()
+	if !tracker.ShouldSampleResponseEstimate() {
+		t.Fatal("expected the first streamed chunk to sample")
+	}
+	startRevision := tracker.Revision()
+	now = now.Add(250 * time.Millisecond)
+	tracker.UpdateResponseEstimate(10)
+	if tracker.Revision() <= startRevision {
+		t.Fatal("expected revision to advance on first token")
+	}
+	if perf := tracker.Performance(); perf == nil || perf.TTFTMs != 250 || !perf.Estimated {
+		t.Fatalf("unexpected TTFT performance: %+v", perf)
+	}
+	now = now.Add(200 * time.Millisecond)
+	if tracker.ShouldSampleResponseEstimate() {
+		t.Fatal("expected no sampling inside the 500ms generation window")
+	}
+	now = now.Add(300 * time.Millisecond)
+	if !tracker.ShouldSampleResponseEstimate() {
+		t.Fatal("expected sampling once the 500ms window elapsed")
+	}
+	tracker.UpdateResponseEstimate(30)
+	perf := tracker.Performance()
+	if perf == nil || !perf.HasTPS || perf.TokensPerSecond != 40 {
+		t.Fatalf("unexpected TPS performance: %+v", perf)
+	}
+	now = now.Add(199 * time.Millisecond)
+	if tracker.ShouldSampleResponseEstimate() {
+		t.Fatal("expected sampling to be throttled within 200ms")
+	}
+	now = now.Add(1 * time.Millisecond)
+	if !tracker.ShouldSampleResponseEstimate() {
+		t.Fatal("expected sampling to resume after 200ms")
+	}
+	beforeFinish := tracker.Revision()
+	tracker.FinishResponse(100)
+	if tracker.Revision() <= beforeFinish {
+		t.Fatal("expected revision to advance on finish")
+	}
+	if tracker.ShouldSampleResponseEstimate() {
+		t.Fatal("expected no sampling after response finished")
+	}
+	if perf := tracker.Performance(); perf == nil || !perf.HasTPS || perf.TokensPerSecond <= 0 {
+		t.Fatalf("unexpected finished performance: %+v", perf)
+	}
+}
+
+func TestSanitizeInlinePlainASCIIFastPathAndTruncateASCII(t *testing.T) {
+	plain := "plain ascii message"
+	if got := SanitizeInline(plain); got != plain {
+		t.Fatalf("SanitizeInline(%q) = %q, want unchanged", plain, got)
+	}
+	if got := SanitizeInline("  spaced   text  "); got != "spaced text" {
+		t.Fatalf("SanitizeInline collapse = %q", got)
+	}
+	if got := TruncateRunes("abcdef", 4); got != "abc…" {
+		t.Fatalf("TruncateRunes ASCII = %q", got)
+	}
+	if got := TruncateRunes("abc", 4); got != "abc" {
+		t.Fatalf("TruncateRunes short = %q", got)
+	}
+	if got := TruncateRunes("héllo", 3); got != "hé…" {
+		t.Fatalf("TruncateRunes UTF-8 = %q", got)
+	}
+}

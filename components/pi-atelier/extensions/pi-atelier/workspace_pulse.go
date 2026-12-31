@@ -2,6 +2,7 @@ package piatelier
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
@@ -14,6 +15,9 @@ const (
 	gitInspectTimeout = 2 * time.Second
 	maxChangedFiles   = 50
 )
+
+// emptyTreeHash is Git's well-known empty tree, the diff baseline for an unborn repository.
+const emptyTreeHash = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 type ChangedFileStatus string
 
@@ -57,20 +61,36 @@ type WorkspacePulse struct {
 type GitRunner func(ctx context.Context, cwd string, args ...string) (string, error)
 
 func DefaultGitRunner(ctx context.Context, cwd string, args ...string) (string, error) {
-	fullArgs := make([]string, 0, len(args)+1)
-	fullArgs = append(fullArgs, "--no-optional-locks")
-	fullArgs = append(fullArgs, args...)
-	cmd := exec.CommandContext(ctx, "git", fullArgs...)
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = cwd
 	out, err := cmd.Output()
 	return string(out), err
 }
 
+// WorkspacePulseInspection pairs a workspace pulse with the verified repository root.
+type WorkspacePulseInspection struct {
+	Pulse WorkspacePulse
+	Root  string
+}
+
 // InspectWorkspacePulse runs read-only git commands to compute branch, dirty state,
 // and per-file added/removed line counts.
 func InspectWorkspacePulse(parent context.Context, cwd string, run GitRunner) WorkspacePulse {
+	return InspectWorkspacePulseWithRoot(parent, cwd, "", run).Pulse
+}
+
+// InspectWorkspacePulseWithRoot runs read-only git commands to compute branch, dirty state,
+// and per-file added/removed line counts. knownRoot is a previously verified repository root
+// for cwd; when its .git marker is intact and no nearer .git marker exists, discovery is skipped.
+func InspectWorkspacePulseWithRoot(parent context.Context, cwd, knownRoot string, run GitRunner) WorkspacePulseInspection {
+	unavailable := func(branch, root string) WorkspacePulseInspection {
+		return WorkspacePulseInspection{
+			Pulse: WorkspacePulse{Status: PulseUnavailable, Branch: branch},
+			Root:  root,
+		}
+	}
 	if cwd == "" {
-		return WorkspacePulse{Status: PulseUnavailable}
+		return unavailable("", "")
 	}
 	if run == nil {
 		run = DefaultGitRunner
@@ -78,29 +98,312 @@ func InspectWorkspacePulse(parent context.Context, cwd string, run GitRunner) Wo
 	ctx, cancel := context.WithTimeout(parent, gitInspectTimeout)
 	defer cancel()
 
-	topOut, err := run(ctx, cwd, "rev-parse", "--show-toplevel")
-	if err != nil || strings.TrimSpace(topOut) == "" {
-		if ctx.Err() != nil {
-			return WorkspacePulse{Status: PulseUnavailable}
+	var root string
+	var statusOut string
+	if knownRoot != "" && canReuseKnownRoot(cwd, knownRoot) {
+		out, err := run(ctx, knownRoot, "--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all")
+		if err == nil {
+			root = knownRoot
+			statusOut = out
+		} else if ctx.Err() != nil {
+			return unavailable("", "")
 		}
-		return WorkspacePulse{Status: PulseNotRepo}
+		// Repository root may have moved or been deleted; fall back to full discovery.
+	}
+	if root == "" {
+		topOut, err := run(ctx, cwd, "rev-parse", "--show-toplevel")
+		if err != nil || strings.TrimSpace(topOut) == "" {
+			if ctx.Err() != nil {
+				return unavailable("", "")
+			}
+			return WorkspacePulseInspection{Pulse: WorkspacePulse{Status: PulseNotRepo}}
+		}
+		root = strings.TrimSpace(topOut)
+		out, err := run(ctx, root, "--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all")
+		if err != nil {
+			if ctx.Err() != nil {
+				return unavailable("", root)
+			}
+			return unavailable("", root)
+		}
+		statusOut = out
 	}
 
-	branchOut, err := run(ctx, cwd, "symbolic-ref", "--quiet", "--short", "HEAD")
-	branch := strings.TrimSpace(branchOut)
-	if err != nil || branch == "" {
-		if shaOut, shaErr := run(ctx, cwd, "rev-parse", "--short", "HEAD"); shaErr == nil {
-			branch = strings.TrimSpace(shaOut)
-		}
+	status := parseStatusV2(statusOut)
+	if !status.valid {
+		return unavailable(SanitizeInline(status.branch), root)
 	}
+	pulse := WorkspacePulse{
+		Status:         PulseClean,
+		Branch:         SanitizeInline(status.branch),
+		TrackedFiles:   status.trackedFiles,
+		UntrackedFiles: status.untrackedFiles,
+		Conflicts:      status.conflicts,
+	}
+	var numstatFiles []ChangedFile
+	// Untracked files have no HEAD diff. Conflicts and changed submodules count as tracked.
+	if status.trackedFiles > 0 {
+		// `# branch.oid` already gives the exact HEAD commit OID (or `(initial)` for unborn
+		// repos), avoiding a separate `git rev-parse --verify HEAD^{tree}` on every refresh.
+		baseline := status.oid
+		if status.unborn {
+			baseline = emptyTreeHash
+		}
+		if baseline == "" {
+			headOut, err := run(ctx, root, "rev-parse", "--verify", "HEAD^{tree}")
+			if err != nil {
+				return unavailable(pulse.Branch, root)
+			}
+			baseline = strings.TrimSpace(headOut)
+			if baseline == "" {
+				return unavailable(pulse.Branch, root)
+			}
+		}
+		numstatOut, err := run(ctx, root, "--no-optional-locks", "diff", "--numstat", "-z", "--find-renames", baseline, "--")
+		if err != nil {
+			return unavailable(pulse.Branch, root)
+		}
+		pulse.LinesAdded, pulse.LinesRemoved, numstatFiles = parseNumstatV2(numstatOut, status.submodulePaths)
+	}
+	pulse.Files = buildChangedFilesV2(status, numstatFiles)
+	pulse.Dirty = pulse.TrackedFiles > 0 || pulse.UntrackedFiles > 0
+	if pulse.Conflicts > 0 {
+		pulse.Status = PulseConflict
+	} else if pulse.Dirty {
+		pulse.Status = PulseChanged
+	}
+	return WorkspacePulseInspection{Pulse: pulse, Root: root}
+}
 
-	statusOut, err := run(ctx, cwd, "status", "--porcelain=v1", "-z", "-uall")
+func hasGitMarker(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, ".git"))
+	return err == nil
+}
+
+// canReuseKnownRoot verifies knownRoot still has its own .git marker and contains cwd
+// without any nearer .git marker between them (e.g. a nested `git init`).
+func canReuseKnownRoot(cwd, knownRoot string) bool {
+	resolvedCwd, err := filepath.Abs(cwd)
 	if err != nil {
-		return WorkspacePulse{Status: PulseUnavailable, Branch: branch}
+		return false
 	}
+	resolvedRoot, err := filepath.Abs(knownRoot)
+	if err != nil {
+		return false
+	}
+	resolvedCwd = filepath.Clean(resolvedCwd)
+	resolvedRoot = filepath.Clean(resolvedRoot)
+	if !hasGitMarker(resolvedRoot) {
+		return false
+	}
+	rel, err := filepath.Rel(resolvedRoot, resolvedCwd)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	current := resolvedCwd
+	for current != resolvedRoot {
+		if hasGitMarker(current) {
+			return false
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return false
+		}
+		current = parent
+	}
+	return true
+}
 
-	numstatOut, _ := run(ctx, cwd, "diff", "--numstat", "-z", "HEAD")
-	return ParseWorkspacePulse(branch, statusOut, numstatOut)
+type parsedStatusV2 struct {
+	valid          bool
+	branch         string
+	oid            string
+	unborn         bool
+	trackedFiles   int
+	untrackedFiles int
+	conflicts      int
+	submodulePaths map[string]struct{}
+	untrackedPaths []string
+	conflictPaths  []string
+}
+
+func parseStatusV2(output string) parsedStatusV2 {
+	parsed := parsedStatusV2{submodulePaths: make(map[string]struct{})}
+	var sawBranchOID, sawBranchHead bool
+	records := strings.Split(output, "\x00")
+	for index := 0; index < len(records); index++ {
+		record := records[index]
+		if strings.HasPrefix(record, "# branch.oid ") {
+			sawBranchOID = true
+			oid := strings.TrimSpace(strings.TrimPrefix(record, "# branch.oid "))
+			parsed.unborn = oid == "(initial)"
+			if oid != "" && !parsed.unborn && !strings.HasPrefix(oid, "(") {
+				parsed.oid = oid
+			}
+			continue
+		}
+		if strings.HasPrefix(record, "# branch.head ") {
+			sawBranchHead = true
+			branch := strings.TrimSpace(strings.TrimPrefix(record, "# branch.head "))
+			if branch == "(detached)" {
+				branch = "detached"
+			}
+			parsed.branch = branch
+			continue
+		}
+		if strings.HasPrefix(record, "? ") {
+			parsed.untrackedFiles++
+			if len(parsed.untrackedPaths) < maxChangedFiles {
+				parsed.untrackedPaths = append(parsed.untrackedPaths, filepath.ToSlash(record[2:]))
+			}
+			continue
+		}
+		if len(record) < 2 || record[1] != ' ' {
+			continue
+		}
+		kind := record[0]
+		if kind != '1' && kind != '2' && kind != 'u' {
+			continue
+		}
+		parsed.trackedFiles++
+		if kind == 'u' {
+			parsed.conflicts++
+		}
+		fields := strings.Split(record, " ")
+		submodule := ""
+		if len(fields) > 2 {
+			submodule = fields[2]
+		}
+		pathIndex := 8
+		if kind == 'u' {
+			pathIndex = 10
+		} else if kind == '2' {
+			pathIndex = 9
+		}
+		path := ""
+		if len(fields) > pathIndex {
+			path = filepath.ToSlash(strings.Join(fields[pathIndex:], " "))
+		}
+		if strings.HasPrefix(submodule, "S") && path != "" {
+			parsed.submodulePaths[path] = struct{}{}
+		}
+		if kind == 'u' && path != "" && !strings.HasPrefix(submodule, "S") && len(parsed.conflictPaths) < maxChangedFiles {
+			parsed.conflictPaths = append(parsed.conflictPaths, path)
+		}
+		if kind == '2' {
+			// In -z output a rename record is followed by the original path record.
+			index++
+		}
+	}
+	parsed.valid = sawBranchOID && sawBranchHead
+	return parsed
+}
+
+func parseNumstatV2(output string, submodulePaths map[string]struct{}) (int, int, []ChangedFile) {
+	linesAdded, linesRemoved := 0, 0
+	files := make([]ChangedFile, 0)
+	records := strings.Split(output, "\x00")
+	for index := 0; index < len(records); index++ {
+		record := records[index]
+		if record == "" {
+			continue
+		}
+		firstTab := strings.IndexByte(record, '\t')
+		if firstTab < 0 {
+			continue
+		}
+		secondTab := strings.IndexByte(record[firstTab+1:], '\t')
+		if secondTab < 0 {
+			continue
+		}
+		secondTab += firstTab + 1
+		addedText := record[:firstTab]
+		removedText := record[firstTab+1 : secondTab]
+		path := record[secondTab+1:]
+		if path == "" {
+			index += 2
+			if index < len(records) {
+				path = records[index]
+			}
+		}
+		path = filepath.ToSlash(path)
+		if _, isSubmodule := submodulePaths[path]; isSubmodule {
+			continue
+		}
+		if addedText == "-" && removedText == "-" {
+			files = append(files, ChangedFile{Path: path, Status: FileStatusBinary})
+			continue
+		}
+		added, _ := strconv.Atoi(addedText)
+		removed, _ := strconv.Atoi(removedText)
+		linesAdded += added
+		linesRemoved += removed
+		files = append(files, ChangedFile{
+			Path:    path,
+			Status:  FileStatusModified,
+			Added:   added,
+			Removed: removed,
+		})
+	}
+	return linesAdded, linesRemoved, files
+}
+
+func buildChangedFilesV2(status parsedStatusV2, numstatFiles []ChangedFile) []ChangedFile {
+	conflicts := make(map[string]struct{}, len(status.conflictPaths))
+	for _, path := range status.conflictPaths {
+		conflicts[path] = struct{}{}
+	}
+	tracked := make([]ChangedFile, 0, len(numstatFiles))
+	for _, file := range numstatFiles {
+		if _, isConflict := conflicts[file.Path]; isConflict {
+			file.Status = FileStatusConflict
+		}
+		tracked = append(tracked, file)
+	}
+	sort.SliceStable(tracked, func(i, j int) bool {
+		ci := tracked[i].Status == FileStatusConflict
+		cj := tracked[j].Status == FileStatusConflict
+		if ci != cj {
+			return ci
+		}
+		di := tracked[i].Added + tracked[i].Removed
+		dj := tracked[j].Added + tracked[j].Removed
+		if di != dj {
+			return di > dj
+		}
+		return tracked[i].Path < tracked[j].Path
+	})
+	listed := make(map[string]struct{}, len(tracked))
+	for _, file := range tracked {
+		listed[file.Path] = struct{}{}
+	}
+	files := make([]ChangedFile, 0, len(status.conflictPaths)+len(tracked)+len(status.untrackedPaths))
+	for _, path := range status.conflictPaths {
+		if _, ok := listed[path]; !ok {
+			files = append(files, ChangedFile{Path: path, Status: FileStatusConflict})
+		}
+	}
+	files = append(files, tracked...)
+	untracked := append([]string(nil), status.untrackedPaths...)
+	sort.Strings(untracked)
+	for _, path := range untracked {
+		files = append(files, ChangedFile{Path: path, Status: FileStatusNew})
+	}
+	if len(files) > maxChangedFiles {
+		files = files[:maxChangedFiles]
+	}
+	return files
+}
+
+// isReadOnlyPulseTool reports tools whose execution cannot change tracked files, so a
+// mid-turn workspace pulse refresh after the tool is unnecessary.
+func isReadOnlyPulseTool(name string) bool {
+	switch name {
+	case "read", "grep", "find", "ls", "todo":
+		return true
+	default:
+		return false
+	}
 }
 
 // ParseWorkspacePulse parses git status --porcelain=v1 and git diff --numstat outputs.

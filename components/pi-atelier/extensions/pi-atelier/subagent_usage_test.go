@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Pi-in-Go/PiG/extensions/sdk"
 )
@@ -335,5 +336,129 @@ func TestSubagentUsageOverlayRenderNavigationAndEscape(t *testing.T) {
 	res, err = ov.HandleInput("\x1b")
 	if err != nil || !res.Done {
 		t.Fatalf("expected Escape to close overlay, got %+v err=%v", res, err)
+	}
+}
+
+func TestSubagentCostHistoryEscapedEventTypeAndMalformedBracePartial(t *testing.T) {
+	dir := t.TempDir()
+	escaped := strings.Replace(
+		`{"type":"message_end","subagentSource":"child","subagentRunId":"run-x","subagentStepIndex":0,"subagentAgent":"scout","observedAt":200,"message":{"role":"assistant","timestamp":190,"usage":{"cost":{"total":0.15}}}}`,
+		`"message_end"`, `"message\u005fend"`, 1,
+	)
+	if err := os.WriteFile(filepath.Join(dir, "events.jsonl"), []byte("{broken}\n"+escaped+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sources := []SubagentCostSource{{
+		RunID:        "run-x",
+		Directory:    dir,
+		StartedAt:    100,
+		HasStartedAt: true,
+		Steps:        []SubagentCostStep{{Agent: "scout"}},
+	}}
+	series, unavailable := ReadSubagentCostHistory(context.Background(), sources)
+	if unavailable != 0 || len(series) != 1 {
+		t.Fatalf("unexpected result: unavailable=%d series=%+v", unavailable, series)
+	}
+	if !series[0].Partial {
+		t.Fatal("expected malformed brace-delimited line to mark series partial")
+	}
+	if len(series[0].Points) != 2 || math.Abs(series[0].Points[1].Cost-0.15) > 1e-9 {
+		t.Fatalf("expected JSON-escaped event type accepted, got points %+v", series[0].Points)
+	}
+}
+
+func TestSubagentCostHistoryStatCacheHitAndInvalidation(t *testing.T) {
+	dir := t.TempDir()
+	eventsPath := filepath.Join(dir, "events.jsonl")
+	content := `{"type":"message_end","subagentSource":"child","subagentRunId":"run-c","subagentStepIndex":0,"subagentAgent":"scout","observedAt":200,"message":{"role":"assistant","timestamp":190,"usage":{"cost":{"total":0.15}}}}` + "\n"
+	if err := os.WriteFile(eventsPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sources := []SubagentCostSource{{
+		RunID:        "run-c",
+		Directory:    dir,
+		StartedAt:    100,
+		HasStartedAt: true,
+		Steps:        []SubagentCostStep{{Agent: "scout"}},
+	}}
+	first, unavailable := ReadSubagentCostHistory(context.Background(), sources)
+	if unavailable != 0 || len(first) != 1 || len(first[0].Points) != 2 || math.Abs(first[0].Points[1].Cost-0.15) > 1e-9 {
+		t.Fatalf("unexpected first read: unavailable=%d series=%+v", unavailable, first)
+	}
+	eventsFileCacheMu.Lock()
+	_, cached := eventsFileCache[eventsPath]
+	eventsFileCacheMu.Unlock()
+	if !cached {
+		t.Fatal("expected events.jsonl stat cache entry")
+	}
+	// Same-length rewrite with a bumped mtime must invalidate the cache.
+	updated := strings.Replace(content, "0.15", "0.25", 1)
+	if err := os.WriteFile(eventsPath, []byte(updated), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bump := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(eventsPath, bump, bump); err != nil {
+		t.Fatal(err)
+	}
+	second, unavailable := ReadSubagentCostHistory(context.Background(), sources)
+	if unavailable != 0 || len(second) != 1 || len(second[0].Points) != 2 || math.Abs(second[0].Points[1].Cost-0.25) > 1e-9 {
+		t.Fatalf("expected cache invalidation after rewrite, got unavailable=%d series=%+v", unavailable, second)
+	}
+}
+
+func TestRefreshSubagentUsageDefersChildRunIDUntilWorkflowParentIntroducesIt(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PI_SUBAGENTS_TEMP_ROOT", root)
+	rootDir := filepath.Join(root, "async", "wf-root")
+	childDir := filepath.Join(root, "async", "wf-child")
+	if err := os.MkdirAll(rootDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(childDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rootStatus, err := json.Marshal(map[string]any{
+		"runId":            "wf-root",
+		"mode":             "workflow",
+		"state":            "running",
+		"workflowChildren": []any{map[string]any{"runId": "wf-child"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootDir, "status.json"), rootStatus, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	childStatus, err := json.Marshal(map[string]any{
+		"runId":     "wf-child",
+		"mode":      "single",
+		"state":     "running",
+		"startedAt": 100,
+		"steps":     []any{map[string]any{"agent": "scout", "status": "running"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(childDir, "status.json"), childStatus, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	events := `{"type":"message_end","subagentSource":"child","subagentRunId":"wf-child","subagentStepIndex":0,"subagentAgent":"scout","observedAt":200,"message":{"role":"assistant","timestamp":200,"usage":{"cost":{"total":0.05}}}}` + "\n"
+	if err := os.WriteFile(filepath.Join(childDir, "events.jsonl"), []byte(events), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The child directory appears before its workflow parent, while only the parent run ID is referenced initially.
+	snap := CollectSubagentUsage(context.Background(), nil, []MetadataReferences{{
+		RunIDs:    []string{"wf-root"},
+		AsyncDirs: []string{childDir, rootDir},
+	}})
+	if snap.Pending != 2 {
+		t.Fatalf("Pending = %d, want 2 (snapshot=%+v)", snap.Pending, snap)
+	}
+	if len(snap.CostHistory) != 1 {
+		t.Fatalf("expected 1 cost history series, got %+v", snap.CostHistory)
+	}
+	points := snap.CostHistory[0].Points
+	if len(points) != 2 || math.Abs(points[len(points)-1].Cost-0.05) > 1e-9 {
+		t.Fatalf("unexpected cost history points: %+v", points)
 	}
 }

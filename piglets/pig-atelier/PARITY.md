@@ -5,9 +5,10 @@
 ## Upstream Pin
 
 - **Name:** `pi-atelier`
-- **Version:** `0.22.0`
+- **Version:** `0.23.0`
 - **Repo:** https://github.com/michaelmjhhhh/pi-atelier
-- **Commit:** `6ebcd0279c0344dbdd02046f486eec6b55c388d9`
+- **Commit:** `36367c82149e92093e7d2b987f65893e89bc19f2`
+- **PiG target:** 1.0.0 (SDK `v0.9.6`)
 
 ## Summary
 

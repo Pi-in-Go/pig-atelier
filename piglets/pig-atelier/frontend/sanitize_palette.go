@@ -161,36 +161,11 @@ func noMouseEnabled() bool {
 
 var tintBase = rgb{92, 96, 102}
 
-func paint(r role, text string) string {
-	if noColorEnabled() {
-		return text
-	}
-	c, ok := paletteRGB[r]
-	if !ok {
-		c = paletteRGB[rolePrimary]
-	}
-	return fmt.Sprintf("\x1b[38;2;%d;%d;%dm%s\x1b[39m", c.r, c.g, c.b, text)
+func rgbPrefix(c rgb) string {
+	return fmt.Sprintf("\x1b[38;2;%d;%d;%dm", c.r, c.g, c.b)
 }
 
-func paintBold(r role, text string) string {
-	if noColorEnabled() {
-		return "\x1b[1m" + text + "\x1b[22m"
-	}
-	c, ok := paletteRGB[r]
-	if !ok {
-		c = paletteRGB[rolePrimary]
-	}
-	return fmt.Sprintf("\x1b[1;38;2;%d;%d;%dm%s\x1b[22;39m", c.r, c.g, c.b, text)
-}
-
-func paintTint(r role, text string, strength float64) string {
-	if noColorEnabled() {
-		return text
-	}
-	c, ok := paletteRGB[r]
-	if !ok {
-		c = tintBase
-	}
+func mixTint(base, color rgb, strength float64) rgb {
 	mix := func(a, b uint8) uint8 {
 		v := float64(a) + (float64(b)-float64(a))*strength
 		if v < 0 {
@@ -201,12 +176,87 @@ func paintTint(r role, text string, strength float64) string {
 		}
 		return uint8(v + 0.5)
 	}
-	return fmt.Sprintf("\x1b[38;2;%d;%d;%dm%s\x1b[39m",
-		mix(tintBase.r, c.r),
-		mix(tintBase.g, c.g),
-		mix(tintBase.b, c.b),
-		text,
-	)
+	return rgb{
+		r: mix(base.r, color.r),
+		g: mix(base.g, color.g),
+		b: mix(base.b, color.b),
+	}
+}
+
+var (
+	tintBasePrefix  = rgbPrefix(tintBase)
+	palettePrefixes = func() map[role]string {
+		m := make(map[role]string, len(paletteRGB))
+		for r, c := range paletteRGB {
+			m[r] = rgbPrefix(c)
+		}
+		return m
+	}()
+	boldPrefixes = func() map[role]string {
+		m := make(map[role]string, len(paletteRGB))
+		for r, c := range paletteRGB {
+			m[r] = fmt.Sprintf("\x1b[1;38;2;%d;%d;%dm", c.r, c.g, c.b)
+		}
+		return m
+	}()
+	tintDefaultPrefixes = func() map[role]string {
+		m := make(map[role]string, len(paletteRGB))
+		for r, c := range paletteRGB {
+			m[r] = rgbPrefix(mixTint(tintBase, c, 0.4))
+		}
+		return m
+	}()
+)
+
+func paint(r role, text string) string {
+	if noColorEnabled() {
+		return text
+	}
+	prefix, ok := palettePrefixes[r]
+	if !ok {
+		prefix = palettePrefixes[rolePrimary]
+	}
+	return prefix + text + "\x1b[39m"
+}
+
+func paintBold(r role, text string) string {
+	if noColorEnabled() {
+		return "\x1b[1m" + text + "\x1b[22m"
+	}
+	prefix, ok := boldPrefixes[r]
+	if !ok {
+		prefix = boldPrefixes[rolePrimary]
+	}
+	return prefix + text + "\x1b[22;39m"
+}
+
+func paintTint(r role, text string, strength float64) string {
+	if noColorEnabled() {
+		return text
+	}
+	c, ok := paletteRGB[r]
+	if !ok {
+		return tintBasePrefix + text + "\x1b[39m"
+	}
+	if strength == 0 {
+		return tintBasePrefix + text + "\x1b[39m"
+	}
+	if strength == 0.4 {
+		return tintDefaultPrefixes[r] + text + "\x1b[39m"
+	}
+	return rgbPrefix(mixTint(tintBase, c, strength)) + text + "\x1b[39m"
+}
+
+func isPlainPrintableASCII(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 // SanitizeTerminalText strips ESC sequences, C0/C1 control bytes, tabs, and
@@ -215,6 +265,9 @@ func paintTint(r role, text string, strength float64) string {
 func SanitizeTerminalText(s string) string {
 	if s == "" {
 		return ""
+	}
+	if isPlainPrintableASCII(s) {
+		return s
 	}
 	var b strings.Builder
 	b.Grow(len(s))
@@ -254,6 +307,9 @@ func SanitizeTerminalText(s string) string {
 func SanitizeHostSGR(s string) string {
 	if s == "" {
 		return ""
+	}
+	if isPlainPrintableASCII(s) {
+		return s
 	}
 	var b strings.Builder
 	b.Grow(len(s))

@@ -9,13 +9,13 @@
   <img src="https://img.shields.io/badge/Go-1.26+-00ADD8" alt="Go: 1.26+">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="License: MIT"></a>
   <br>
-  <a href="https://github.com/michaelmjhhhh/pi-atelier"><img src="https://img.shields.io/badge/Upstream-pi--atelier%20v0.22.0+-8A2BE2" alt="Upstream: pi-atelier v0.22.0+"></a>
-  <a href="https://pi-in-go.dev"><img src="https://img.shields.io/badge/PiG-pi--in--go.dev-25c99b" alt="PiG: pi-in-go.dev"></a>
+  <a href="https://github.com/michaelmjhhhh/pi-atelier"><img src="https://img.shields.io/badge/Upstream-pi--atelier%20v0.23.0+-8A2BE2" alt="Upstream: pi-atelier v0.23.0+"></a>
+  <a href="https://pi-in-go.dev"><img src="https://img.shields.io/badge/PiG-1.0.0-25c99b" alt="PiG: 1.0.0"></a>
 </p>
 
 ---
 
-`pig-atelier` ports [michaelmjhhhh/pi-atelier](https://github.com/michaelmjhhhh/pi-atelier) (commit `6ebcd0279c`, MIT) to [PiG](https://github.com/MichaelKinsy/PiG) as a standalone extension package and fused Piglet binary.
+`pig-atelier` ports [michaelmjhhhh/pi-atelier](https://github.com/michaelmjhhhh/pi-atelier) v0.23.0 (commit `36367c8214`, MIT) to [PiG](https://github.com/Pi-in-Go/PiG) 1.0.0 (SDK `v0.9.6`) as a standalone extension package and fused Piglet binary.
 
 ## Build and run
 

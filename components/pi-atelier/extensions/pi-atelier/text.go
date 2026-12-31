@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 const placeholderText = "--"
@@ -14,6 +15,30 @@ const placeholderText = "--"
 func SanitizeInline(s string) string {
 	if s == "" {
 		return ""
+	}
+	// Fast path: already printable ASCII with no leading/trailing or repeated spaces.
+	if s[0] != ' ' && s[len(s)-1] != ' ' {
+		clean := true
+		prevSpace := false
+		for i := range len(s) {
+			c := s[i]
+			if c < 0x20 || c > 0x7e {
+				clean = false
+				break
+			}
+			if c == ' ' {
+				if prevSpace {
+					clean = false
+					break
+				}
+				prevSpace = true
+			} else {
+				prevSpace = false
+			}
+		}
+		if clean {
+			return s
+		}
 	}
 	stripped := stripANSI(s)
 	var b strings.Builder
@@ -85,6 +110,22 @@ func stripANSI(s string) string {
 func TruncateRunes(s string, maxRunes int) string {
 	if maxRunes <= 0 {
 		return ""
+	}
+	if len(s) <= maxRunes {
+		return s
+	}
+	ascii := true
+	for i := range len(s) {
+		if s[i] >= utf8.RuneSelf {
+			ascii = false
+			break
+		}
+	}
+	if ascii {
+		if maxRunes == 1 {
+			return "…"
+		}
+		return s[:maxRunes-1] + "…"
 	}
 	runes := []rune(s)
 	if len(runes) <= maxRunes {
