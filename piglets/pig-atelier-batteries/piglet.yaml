@@ -6,7 +6,6 @@ extends:
 release:
   version: 0.1.0
 build:
-  extensionRealization: fused
   targets: [linux/amd64, linux/arm64, darwin/arm64, darwin/amd64, windows/amd64]
 packages:
   todo: git:github.com/Pi-in-Go/pigpen@e31b78cfa6bc35c01af017c3a37911e08edf576a#subdirectory=components/todo
