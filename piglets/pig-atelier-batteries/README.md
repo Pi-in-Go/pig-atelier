@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Pi-in-Go/pig-atelier/main/assets/card.webp" alt="pig-atelier — PiG Piglet" width="100%">
+</p>
+
 # `pig-atelier-batteries`
 
 Batteries-included fused derivative of [`pig-atelier`](../pig-atelier/README.md) composed via `extends: local:../pig-atelier/piglet.yaml`.
